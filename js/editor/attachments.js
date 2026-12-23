@@ -277,6 +277,8 @@ function syncImageControls(ctx) {
   }
 }
 
+const DOUBLE_CLICK_MS = 500 // Windows 預設的點兩下間隔
+
 function addImageControls(ctx, id, image, wrapper) {
   const label = isStickerImage(image) ? '刪除貼紙' : '刪除圖片'
   for (const corner of ['nw', 'ne', 'sw', 'se']) {
@@ -295,9 +297,12 @@ function addImageControls(ctx, id, image, wrapper) {
   remove.title = label
   remove.setAttribute('aria-label', label)
   remove.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation() })
+  const shownAt = performance.now()
   remove.addEventListener('click', event => {
     event.preventDefault()
     event.stopPropagation()
+    // 點兩下圖片的角：第一下選到，按鈕這時才出現在滑鼠底下，第二下不是要刪。鍵盤按的（detail 0）照做
+    if (event.detail && performance.now() - shownAt < DOUBLE_CLICK_MS) return
     if (ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, id, { image: null }, label))) ctx.notify(`${label}完成`)
   })
   wrapper.append(remove)

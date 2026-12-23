@@ -45,7 +45,7 @@ import { separateMaps, spreadFlagKey } from './spread-maps.js'
 import { initSplitscreen } from './splitscreen.js'
 import { initMobileChrome } from './mobilechrome.js'
 import { createKeyboardDropDetector } from './keyboard-rise.js'
-import { BIG_MAP, SETTLE_MS, growBox, initLiveSize } from './live-size.js'
+import { BIG_MAP, SETTLE_MS, clearArea, growBox, initLiveSize } from './live-size.js'
 // === C1 MOBILE TOUCH INIT import ===
 import { initTouchGestures } from './touch.js'
 import { closeTopPanel } from './panels.js'
@@ -309,9 +309,10 @@ function fitInsets() {
 // 頂列、縮放列、開著的側欄都蓋在畫布上，要算成看不到。
 function revealMargin() {
   const margin = { top: 72, right: 24, bottom: 64, left: 24 }
-  const panel = document.querySelector('#sidepanel:not(.is-collapsed)')?.getBoundingClientRect()
   const canvas = elements.canvas.getBoundingClientRect()
-  if (panel?.width && panel.width < canvas.width / 2) margin.right = Math.max(margin.right, canvas.right - panel.left + 16)
+  const clear = clearArea(canvas)
+  margin.top = Math.max(margin.top, clear.top - canvas.top)
+  margin.right = Math.max(margin.right, canvas.right - clear.right + 16)
   if (document.body.classList.contains('is-mobile-chrome')) {
     // 手機：鍵盤、底列、打字列、從下面拉起的樣式面板都算看不到
     const visible = window.visualViewport

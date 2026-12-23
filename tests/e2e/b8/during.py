@@ -315,32 +315,64 @@ def document(p):
 
 
 def esc_with_panels(p, label):
-    """10：面板開著時打字按 Esc，先取消打字；第二下才關面板"""
+    """歷史版本、專注開著時打字按 Esc：跟線上版一樣先關掉它，剛打的字留著（拆開版總審 1：打字中先取消會把已經存好的字拿掉）"""
     reload_with(p, RELATE)
     hidden = "document.querySelector('.history-panel').hidden"
-    for name, selector, field in (('node', p.q('b'), None), ('summary', '[data-summary-node="s2"]', '.summary-editor'), ('relation', '[data-relation-label="r1"]', '.relation-editor')):
-        before = document(p)
+    for name, selector, key in (('node', p.q('b'), 'b'), ('relation', '[data-relation-label="r1"]', 'relation')):
         p.act('history')
         p.dblclick_event(selector)
         p.page.keyboard.insert_text('TEMP')
-        p.wait()
+        p.wait(1200)
         p.page.keyboard.press('Escape')
-        check(f'{label}_{name}_esc_cancels', document(p) == before, (before, document(p)))
-        check(f'{label}_{name}_panel_stays', not p.page.evaluate(hidden))
-        p.page.keyboard.press('Escape')
-        p.wait()
-        check(f'{label}_{name}_second_esc_closes', p.page.evaluate(hidden))
-    before = document(p)
-    p.edit('b')
+        check(f'{label}_{name}_panel_closes', p.page.evaluate(hidden))
+        # 關聯線的字還開著，點別的地方收下
+        p.page.mouse.click(30, p.h - 30)
+        check(f'{label}_{name}_words_stay', 'TEMP' in document(p)[key], document(p))
+    p.page.click('#more-button'); p.wait(200)
+    p.page.click('[data-more-action="focusMode"]'); p.wait(400)
+    p.edit('w')
     p.page.keyboard.insert_text('TEMP')
-    p.page.evaluate("document.querySelector('.insert-menu, .more-menu').hidden = false")
+    p.wait(1200)
     p.page.keyboard.press('Escape')
-    check(f'{label}_menu_esc_cancels_typing', document(p) == before, document(p))
-    p.act('toggleFocusMode')
-    p.edit('b')
-    p.page.keyboard.insert_text('TEMP')
-    p.page.keyboard.press('Escape')
-    check(f'{label}_focus_mode_esc_cancels_typing', document(p) == before, document(p))
+    check(f'{label}_focus_mode_exits', not p.page.evaluate("document.body.classList.contains('is-c1-focus-mode')"))
+    p.page.mouse.click(30, p.h - 30)
+    check(f'{label}_focus_mode_words_stay', 'TEMP' in document(p)['w'], document(p))
+
+
+def typing_beside_panels(p, label):
+    """右邊的樣式、備註、歷史版本開著時打長字：正在打的那一行不會跑到面板底下（拆開版總審 4）"""
+    for name, act in (('style', 'openStylePanel'), ('note', 'insertNote'), ('history', 'history')):
+        p.page.reload(); p.page.wait_for_selector(p.q('img')); p.wait(900)
+        p.page.locator(p.q('b')).click()
+        p.act(act)
+        p.edit('b')
+        p.page.keyboard.press('End')
+        hidden = []
+        for turn in range(5):
+            p.page.keyboard.insert_text('一二三四五六七八九十')
+            p.wait(250)
+            caret = p.page.evaluate(CARET)
+            if not caret or not caret['clear']:
+                hidden.append((turn, caret and caret['hit']))
+        check(f'{label}_{name}', not hidden, hidden)
+        p.shot(f'panel-{name}')
+        p.page.keyboard.press('Enter')
+
+
+def image_corner(p, label):
+    """點兩下圖片右上角：第一下選到、刪除鈕才出現，第二下不能把圖刪掉；過一下再按 × 才刪"""
+    b = p.box(p.q('img') + ' .node-image')
+    x, y = b['x'] + b['width'] - 2, b['y'] + 2
+    p.page.mouse.click(x, y)
+    p.wait(90)
+    p.page.mouse.click(x, y, click_count=2)
+    p.wait(400)
+    has = "document.querySelector('[data-node-id=img] .node-image img') !== null"
+    check(f'{label}_kept', p.page.evaluate(has))
+    p.page.keyboard.press('Escape'); p.wait(700)
+    p.page.locator(p.q('img')).click(position={'x': 20, 'y': 40}); p.wait(700)
+    p.page.locator(p.q('img') + ' .node-image__delete').click(); p.wait(400)
+    check(f'{label}_button_still_works', not p.page.evaluate(has))
 
 
 def replace_word(p, label):
@@ -906,7 +938,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (typing_beside_panels, ('pc',)), (image_corner, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (double_click_whole, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 

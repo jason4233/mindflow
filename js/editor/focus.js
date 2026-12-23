@@ -1,7 +1,6 @@
 /**
  * 專注模式：只保留畫布與明確退出入口，不修改文件或 viewport 狀態。
  */
-import { isTypingField } from './text-press.js'
 import { registerAction, runAction } from './actions.js'
 
 export function initFocus(ctx) {
@@ -26,7 +25,7 @@ class FocusController {
     this.exitButton.addEventListener('click', () => this.exit())
     document.body.append(this.exitButton)
     this.handleKeydown = event => {
-      if (!this.active || event.key !== 'Escape' || isTypingField(event.target)) return
+      if (!this.active || event.key !== 'Escape') return
       event.preventDefault()
       event.stopImmediatePropagation()
       this.exit()

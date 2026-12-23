@@ -2,7 +2,7 @@
  * 文字工具列的擺放：上方優先，擋到節點就放下方，再不行往外找最少遮擋的位置。
  * placeToolbar 只算座標（畫布內螢幕座標 {x, y, w, h}，不碰 DOM）；placeNextToNode 量 DOM 後套用。
  */
-import { caretRect, settledOffset } from './live-size.js'
+import { caretRect, clearArea, settledOffset } from './live-size.js'
 
 const GAP = 10
 const REACH = 8 * 24 // 上下最多往外找幾步
@@ -65,15 +65,12 @@ const placed = new WeakMap()
 export function placeNextToNode(toolbar, nodeElement, nodesLayer) {
   const canvas = nodesLayer.closest('.canvas')
   const canvasRect = canvas.getBoundingClientRect()
-  const panel = document.querySelector('#sidepanel:not(.is-collapsed)')?.getBoundingClientRect()
-  const panelLeft = panel?.width && panel.width < canvasRect.width / 2 ? panel.left - canvasRect.left : canvas.clientWidth
+  const clear = clearArea(canvasRect)
   // 手機軟鍵盤蓋住的那段不算可用範圍。
   const visible = window.visualViewport
   const bottom = Math.min(canvas.clientHeight, visible ? visible.offsetTop + visible.height - canvasRect.top : Infinity)
-  // 窄視窗的頂部工具列有兩排：從它下面開始算
-  const header = document.querySelector('#editor-toolbar')?.getBoundingClientRect()
-  const top = Math.max(64, header?.height ? header.bottom - canvasRect.top + 8 : 0)
-  const area = { x: 8, y: top, w: panelLeft - 16, h: bottom - top - 8 }
+  const top = clear.top - canvasRect.top
+  const area = { x: 8, y: top, w: Math.min(canvas.clientWidth, clear.right - canvasRect.left) - 16, h: bottom - top - 8 }
   toolbar.style.maxWidth = `${area.w}px`
   // 畫布平移可能還在過渡中：用節點框加上尚未走完的位移算出最終位置。
   const world = nodeElement.closest('.world')

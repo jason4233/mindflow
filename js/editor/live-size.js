@@ -30,6 +30,21 @@ export function caretRect(textElement) {
   return rect?.height ? rect : null
 }
 
+/**
+ * 畫布上沒有被頂列、右邊開著的面板（樣式、備註、歷史版本）蓋住的範圍：上緣和右緣。
+ * 手機的面板從下面拉起、跟畫面一樣寬，不算在這裡。
+ */
+export function clearArea(box) {
+  const header = document.querySelector('#editor-toolbar')?.getBoundingClientRect()
+  let right = box.right
+  for (const panel of document.querySelectorAll('#sidepanel:not(.is-collapsed), .feature-drawer:not([hidden]), .history-panel:not([hidden])')) {
+    const { left, width } = panel.getBoundingClientRect()
+    if (width && width < box.width / 2) right = Math.min(right, left)
+  }
+  // 窄視窗的頂列有兩排
+  return { top: Math.max(box.top + TOP_CHROME, header?.height ? header.bottom + MARGIN : 0), right }
+}
+
 // .world 正在做平移過渡時，「目標 transform」與「目前畫面上的 transform」的差：量到的框要加上它才是最後的位置
 export function settledOffset(world) {
   if (!world?.classList.contains('is-revealing')) return { x: 0, y: 0 }
@@ -117,7 +132,7 @@ export function initLiveSize({ doc, edit, viewport, measureFn, svgLayer, nodesLa
     const visible = window.visualViewport
     const toolbar = document.body.classList.contains('is-mobile-chrome') && document.querySelector('#text-toolbar:not([hidden])')
     const bottom = Math.min(box.bottom, visible ? visible.offsetTop + visible.height : window.innerHeight, toolbar ? toolbar.getBoundingClientRect().top : Infinity) - MARGIN
-    const top = box.top + TOP_CHROME
+    const { top, right } = clearArea(box)
     // 整顆框放得下就以整顆框為準，放不下才只跟著游標那一行
     const frame = edit.session.nodeElement.getBoundingClientRect()
     const tall = frame.height > bottom - top
@@ -126,9 +141,9 @@ export function initLiveSize({ doc, edit, viewport, measureFn, svgLayer, nodesLa
     const at = settled(tall ? rect : frame)
     const dy = at.bottom > bottom ? bottom - at.bottom : at.top < top ? top - at.top : 0
     // 整顆框放得下就整顆帶進來，再不行整行字，都放不下才只跟著游標
-    const fits = block => block.width <= box.width - SIDE * 2
+    const fits = block => block.width <= right - box.left - SIDE * 2
     const line = settled([edit.session.nodeElement.getBoundingClientRect(), edit.session.textElement.getBoundingClientRect()].find(fits) ?? rect)
-    const dx = line.right > box.right - SIDE ? box.right - SIDE - line.right : line.left < box.left + SIDE ? box.left + SIDE - line.left : 0
+    const dx = line.right > right - SIDE ? right - SIDE - line.right : line.left < box.left + SIDE ? box.left + SIDE - line.left : 0
     pan(dx, dy)
   }
 
@@ -140,8 +155,9 @@ export function initLiveSize({ doc, edit, viewport, measureFn, svgLayer, nodesLa
     const moving = settledOffset(nodesLayer.closest('.world'))
     const node = session.nodeElement.getBoundingClientRect()
     const box = canvas.getBoundingClientRect()
-    const clipped = node.left + moving.x < box.left || node.right + moving.x > box.right
-      || node.top + moving.y < box.top + TOP_CHROME - MARGIN || node.bottom + moving.y > Math.min(box.bottom, window.innerHeight)
+    const { top, right } = clearArea(box)
+    const clipped = node.left + moving.x < box.left || node.right + moving.x > right
+      || node.top + moving.y < top - MARGIN || node.bottom + moving.y > Math.min(box.bottom, window.innerHeight)
     if (clipped) viewport.reveal(position, revealMargin())
   })
 

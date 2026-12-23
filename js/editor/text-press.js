@@ -9,11 +9,6 @@ export function isTextPress(event) {
   return Boolean(field && !field.closest('.mind-node.is-armed'))
 }
 
-/** 焦點在打字的地方：這時 Esc 先給打字用，開著的面板、選單第二下才輪到。 */
-export function isTypingField(element) {
-  return Boolean(element?.closest?.('.mind-node.is-editing, .feature-inline-editor, .outline-text[contenteditable]'))
-}
-
 export function pasteAsText(event) {
   const text = event.clipboardData?.getData('text/plain')
   if (!text || !window.matchMedia('(pointer: coarse)').matches) return

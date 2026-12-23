@@ -2,7 +2,6 @@
  * 文件歷史版本：顯示 localStorage 快照、唯讀預覽，並以 command 可逆還原。
  */
 import { isStructures } from './gamma-state.js'
-import { isTypingField } from './text-press.js'
 import {
   createDocumentSnapshot,
   createDocumentThumbnail,
@@ -294,7 +293,7 @@ function createHistoryPanel(ctx) {
   view.addEventListener('click', () => openPreview())
   restore.addEventListener('click', () => openPreview({ confirm: true }))
   document.addEventListener('keydown', event => {
-    if (!panel.hidden && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && !isTypingField(event.target)) {
+    if (!panel.hidden && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229) {
       event.preventDefault()
       event.stopPropagation()
       hide()
