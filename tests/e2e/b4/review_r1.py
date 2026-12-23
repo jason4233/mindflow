@@ -493,6 +493,8 @@ def o1_backspace_burst(browser):
         total = page.evaluate(count)
         page.click('.mind-node[data-node-id="n1-1"]')
         if way == 'typo':
+            # 點完到能打字隔一格畫面（線上版也一樣），程式點得比人快，等游標進去再打
+            page.wait_for_function('document.activeElement.classList.contains("mind-node__text")')
             page.keyboard.type('打錯字')
             page.keyboard.press('Enter')
         if way in ('typo', 'quick'):

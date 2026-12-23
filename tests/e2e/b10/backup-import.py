@@ -76,13 +76,26 @@ try:
         late = page.evaluate("""async ([n, t]) => { const button = document.querySelector('.document-title-button'); button.focus()
           const work = window.__mindflowOpenFile({ name: n, text: t }); const held = document.body.inert && document.activeElement !== button; await work; return held }""", ['好的.mindflow', GOOD])
         page.wait_for_url('**/editor.html*')
-        checks = {'改檔名時不換頁': answer['ok'] is False and '還沒弄完' in answer['message'] and kept == '週四企劃123', '壞檔之後首頁照常能用': free == 1, '匯入開始就不收字': late}
+        # 讀檔很慢：讀完之前一直鎖著；換頁被擋掉：15 秒後放開，之後不會再自己換走
+        held = []; slow = browser.new_page(); slow.clock.install()
+        slow.route('**/editor.html*', lambda route: held.append(route))
+        slow.goto(f'http://127.0.0.1:{port}/index.html'); slow.wait_for_selector('[data-dashboard-import]', state='attached'); slow.wait_for_timeout(300)
+        slow.evaluate('''([n, t]) => { const read = File.prototype.text; File.prototype.text = function () { return new Promise(done => { window.__go = () => done(read.call(this)) }) }
+          window.__left = window.__mindflowOpenFile({ name: n, text: t }) }''', ['慢的.mindflow', GOOD])
+        locked = '() => document.body.inert'
+        slow.clock.run_for(40_000); while_reading = slow.evaluate(locked)
+        after_read = slow.evaluate('async () => { window.__go(); await window.__left; return document.body.inert }')
+        slow.clock.run_for(16_000); freed = len(held) == 1 and not slow.evaluate(locked)
+        for route in held:
+            route.abort()
+        slow.wait_for_timeout(500)
+        checks = {'讀檔很慢時一直鎖著': while_reading and after_read, '換頁被擋掉後首頁放開': freed and 'index.html' in slow.url, '改檔名時不換頁': answer['ok'] is False and '還沒弄完' in answer['message'] and kept == '週四企劃123', '壞檔之後首頁照常能用': free == 1, '匯入開始就不收字': late}
         for name, ok in checks.items():
-            print('綠' if ok else '紅', name, '' if ok else (answer, kept, free, late), flush=True)
+            print('綠' if ok else '紅', name, '' if ok else (answer, kept, free, late, while_reading, after_read, freed, slow.url), flush=True)
             if not ok:
                 failed.append(name)
         browser.close()
 finally:
     server.terminate(); server.wait(10); print('server closed', server.pid)
-print(f'失敗 {len(failed)}/{len(FILES) * 3 + 3}')
+print(f'失敗 {len(failed)}/{len(FILES) * 3 + 5}')
 sys.exit(1 if failed else 0)

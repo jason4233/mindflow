@@ -741,19 +741,23 @@ function initializeImportEntry() {
     }
   }
   // 電腦版雙擊 .mindflow 檔：主程式讀好內容交進來，跟手動匯入走同一條路
+  let stuck = 0
   window.__mindflowOpenFile = async ({ name, text }) => {
     if (document.querySelector('dialog[open], .inline-rename')) return { ok: false, message: `「${name}」先沒有打開：首頁有東西還沒弄完。先按完或關掉，再雙擊一次。` }
     // 匯入完就換頁，從這裡開始打的字留不住，先不收
+    window.clearTimeout(stuck)
     document.body.inert = true
     document.activeElement?.blur()
     const release = () => { document.body.inert = false }
     window.addEventListener('pagehide', release, { once: true })
-    // 萬一沒有換成頁，首頁不能一直鎖著
-    window.setTimeout(release, 15_000)
     const message = await importFile(new File([text], name))
-    if (!message) return { ok: true }
-    release()
-    return { ok: false, message }
+    if (message) {
+      release()
+      return { ok: false, message }
+    }
+    // 匯入好了卻一直沒換成頁：首頁不能一直鎖著。先取消換頁才放開，放開之後就不會再自己換走
+    stuck = window.setTimeout(() => { window.stop(); release() }, 15_000)
+    return { ok: true }
   }
   input.addEventListener('change', () => {
     const file = input.files?.[0]
