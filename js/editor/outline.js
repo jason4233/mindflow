@@ -4,7 +4,7 @@
 import { caretRect as caretLine } from './live-size.js'
 import { addChild, addSiblingAfter, moveNode, toggleCollapse, updateRichText, updateText } from './commands.js'
 import { isImeKey } from '../ime.js'
-import { findNode, findNodeContext, getFloatingMeta } from './model.js'
+import { findNode, findNodeContext, getFloatingMeta, isBlank } from './model.js'
 import { canRemoveRow, collapseCommand, collapseTargets, extrasLabel, outlineRecords, siblingMoveIndex } from './outline-model.js'
 import { deleteNodesWithOverlaysCommand } from './relations.js'
 import { registerOverlay } from './render.js'
@@ -551,7 +551,7 @@ function updateRow(row, record) {
   const text = node.text || ''
   if (editor.childNodes.length > 1 || editor.firstElementChild || editor.textContent !== text) editor.textContent = text
   row.children[1].textContent = extrasLabel(node)
-  row.classList.toggle('is-blank', text === '')
+  row.classList.toggle('is-blank', isBlank(text))
 }
 
 // 收起來的列跳過

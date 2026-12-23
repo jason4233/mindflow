@@ -61,7 +61,7 @@ export class EditController {
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
     const padded = isPadded(textElement)
-    const original = padded ? '' : readText(textElement)
+    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
     const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML, padded }
     armed.compositionStart = () => this.promoteArmed()
     armed.beforeInput = event => this.handleArmedBeforeInput(event)
@@ -162,7 +162,6 @@ export class EditController {
     const liveChange = () => {
       // 選到節點直接打的：整個選著，第一次輸入就把墊的那個換掉了
       if (session.padded) Object.assign(session, { padded: false, originalHtml: '' })
-      session.touched = true
       if (typeof this.onLiveChange === 'function') this.onLiveChange()
     }
     this.session.keydown = keydown
@@ -199,7 +198,7 @@ export class EditController {
     if (!textElement) return false
 
     const padded = isPadded(textElement)
-    const original = padded ? '' : readText(textElement)
+    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
     this.session = {
       id,
       nodeElement,
@@ -255,17 +254,18 @@ export class EditController {
   takePadOff() {
     if (!this.session.padded) return
     this.session.textElement.textContent = ''
-    // 以前墊的那個字會一直留著，刪掉它、把它設粗體也算一次輸入，存檔會重新計時。字不留了，計時照舊：
-    // pad 記著它「還在」的話是整個選著（picked）還是在游標前面（before）
+    // 以前墊的那個字會一直留著，刪掉它也算一次輸入、存檔會重新計時。字不留了，計時照舊：
+    // pad 記著它還在的話，是整個選著（picked）、在游標前面（before）還是後面（after）
     Object.assign(this.session, { padded: false, originalHtml: '', pad: 'picked' })
   }
 
   padKey(key) {
     const { session } = this
     if (!session?.pad) return
-    if (/^(?:Arrow|Home|End)/u.test(key)) session.pad = 'before'
-    if (session.textElement.textContent || !(key === 'Backspace' || (session.pad === 'picked' && (key === 'Delete' || key === 'format')))) return
-    if (key !== 'format') session.pad = ''
+    if (/^(?:ArrowRight|ArrowDown|End)$/u.test(key)) session.pad = 'before'
+    if (/^(?:ArrowLeft|ArrowUp|Home)$/u.test(key)) session.pad = 'after'
+    if (session.textElement.textContent || !(key === 'Backspace' ? session.pad !== 'after' : key === 'Delete' && session.pad !== 'before')) return
+    session.pad = ''
     this.onLiveChange?.()
   }
 
@@ -323,15 +323,8 @@ export class EditController {
     this.onBeforeCommit?.()
     this.session.finishing = true
     const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
-    // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
-    if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
-      const text = this.session.pad ? '\u200b' : normalizeEditableText(readText(textElement))
-      const html = normalizeRichHtml(textElement.innerHTML)
-      this.cleanup()
-      runAction('touchTextEdit', { id, text, richText: hasRichFormatting(html) ? html : null })
-      return true
-    }
-    const next = normalizeEditableText(readText(textElement))
+    // 沒改就離開也照樣寫回去：存檔的時間、復原的步數、留的歷史版本都跟以前一模一樣
+    const next = readSessionText(this.session)
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
@@ -392,21 +385,21 @@ export class EditController {
     this.toolbar.querySelectorAll('[data-text-align]').forEach(button => button.addEventListener('click', () => {
       const alignment = button.dataset.textAlign
       this.restoreRange()
-      document.execCommand(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[alignment], false)
+      this.format(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[alignment])
       if (this.session) this.session.pendingMetadata.align = alignment
       this.refocus()
     }))
 
     this.toolbar.querySelector('#text-font-family')?.addEventListener('change', event => {
       this.restoreRange()
-      document.execCommand('fontName', false, event.target.value)
+      this.format('fontName', event.target.value)
       if (this.session) this.session.pendingStyle.fontFamily = event.target.value
       this.refocus()
     })
     this.toolbar.querySelector('#text-font-size')?.addEventListener('change', event => {
       const size = Number(event.target.value)
       this.restoreRange()
-      document.execCommand('fontSize', false, fontSizeCommandValue(size))
+      this.format('fontSize', fontSizeCommandValue(size))
       if (this.session) this.session.pendingStyle.fontSize = size
       this.refocus()
     })
@@ -420,6 +413,17 @@ export class EditController {
       runAction('formatPainter')
       this.refocus()
     })
+  }
+
+  // 空的一格先選格式再打字：把墊的那個字放回來選著，格式套在它上面，打的字會換掉它、留著格式
+  format(command, value) {
+    const { session } = this
+    if (session?.pad === 'picked' && !session.textElement.textContent) {
+      session.textElement.textContent = '\u200b'
+      placeCaret(session.textElement, true)
+      session.pad = ''
+    }
+    document.execCommand(command, false, value)
   }
 
   bindNativeColor(selector, command) {
@@ -436,7 +440,7 @@ export class EditController {
     const apply = event => {
       if (!this.session) return false
       this.restoreRange()
-      document.execCommand(command, false, event.target.value)
+      this.format(command, event.target.value)
       this.captureRange()
       this.refocus()
       return true
@@ -456,8 +460,7 @@ export class EditController {
   executeTextCommand(command) {
     if (!this.session) return false
     this.restoreRange()
-    document.execCommand(command, false)
-    this.padKey('format')
+    this.format(command)
     this.captureRange()
     this.updateToolbarState()
     this.refocus()
@@ -525,14 +528,14 @@ export class EditController {
 const isPadded = element => Boolean(element.hasAttribute?.('data-padded')) && element.textContent === '\u200b'
 
 /** 進行中那次編輯畫面上的字。 */
+// 空的一格寫的是以前墊著的那個字，跟以前存的一樣
+function readSessionText({ textElement, pad }) {
+  return pad && !textElement.textContent ? '\u200b' : normalizeEditableText(readText(textElement))
+}
+
 function readSession(session) {
   const { id, textElement, original, originalHtml } = session
-  // 畫面一個字都沒動：回原文，不重新解析（結尾的換行一解析就少一個，存檔會把它寫回去）
-  if (originalHtml !== undefined && textElement.innerHTML === originalHtml) {
-    const html = typeof document === 'undefined' ? '' : normalizeRichHtml(originalHtml)
-    return { id, text: original, richText: hasRichFormatting(html) ? html : null, changed: false }
-  }
-  const text = normalizeEditableText(readText(textElement))
+  const text = readSessionText(session)
   // richText 必須跟著走：render 只要 richText 非空就優先畫它，
   // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
   // 無 DOM 環境（純函數單元測試）只回 plain text。

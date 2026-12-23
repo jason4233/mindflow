@@ -133,12 +133,6 @@ const manager = new CommandManager({
     if (document.activeElement?.matches?.('.feature-inline-editor')) document.activeElement.blur()
   },
   onChange: event => {
-    if (event?.type === 'touch') {
-      previewUntil = 0
-      saveDue = true
-      restartSaveTimer()
-      return
-    }
     // 換版型的復原、重做：選取留在原本那顆。改選中心主題的話畫面會跟著被帶走
     if (['undo', 'redo'].includes(event?.type) && doc.layout !== shownLayout && selection?.primaryId) event.command.keepSelection = true
     renderAll(event?.type)
@@ -598,13 +592,6 @@ function prepareExport() {
 function scheduleSave() {
   dirty = true
   toolbar?.setSaveStatus('pending')
-  restartSaveTimer()
-}
-
-// 沒有東西要寫，但照舊要走一趟存檔（這段時間在別格打的字會一起存到，預覽中會等到預覽結束）
-let saveDue = false
-
-function restartSaveTimer() {
   window.clearTimeout(saveTimer)
   saveTimer = window.setTimeout(saveNow, 500)
 }
@@ -688,16 +675,13 @@ function saveNow(force = false) {
   // 本分頁沒有未儲存變更就不寫入：避免多分頁時「乾淨的舊分頁」在關閉時把新內容蓋回舊版。
   // 但若 storage 還留著先前的 live 快照（使用者改回原狀或按 Esc 取消），必須再寫一次
   // 把 canonical 蓋回去，否則被刪掉的文字會在重載後復活。
-  const nothing = !dirty && !restoreLiveEdit && !liveSnapshotPersisted
-  if (nothing && !saveDue) return
+  if (!dirty && !restoreLiveEdit && !liveSnapshotPersisted) return
   // 預覽進行中不落盤（關閉頁面例外：寧可存下預覽值也不丟失已確認的變更）
   if (!force && previewUntil && Date.now() < previewUntil) {
     restoreLiveEdit?.()
     saveTimer = window.setTimeout(saveNow, 600)
     return
   }
-  saveDue = false
-  if (nothing) return
   try {
     // 先記下「storage 可能已含 live 快照」再寫：部分寫入（文件本體已寫、index 才失敗）
     // 時仍要成立，否則之後的取消／改回原狀不會觸發寫回，幽靈內容會留在 storage。

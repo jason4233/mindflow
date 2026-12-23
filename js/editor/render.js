@@ -1,7 +1,7 @@
 /**
  * 將 model + layout 座標冪等渲染為 SVG 連線、HTML 節點與可擴充 overlay。
  */
-import { collectMapRoots, countDescendants, getFloatingMeta, walkNodes } from './model.js'
+import { collectMapRoots, countDescendants, getFloatingMeta, walkNodes, isBlank } from './model.js'
 import { rememberPositions } from './summary-geometry.js'
 import { iconStripSize } from './icon-strip.js'
 import { getLineAppearance, getNodeAppearance, getTheme } from './themes.js'
@@ -80,7 +80,7 @@ export function createMeasureFn(measureLayer, doc) {
     probe.style.paddingLeft = `${(Number(appearance.paddingX) || 0) + icons.w}px`
     // 字刪光、也沒有圖片圖示的節點照一個空行量，再給最小寬度：看得到、點得到（文件裡照舊是空字串）
     // 有圖片或圖示的本來就看得到，大小一點都不動
-    const empty = !String(node.text ?? '').trim() && !node.image?.src && !icons.w
+    const empty = isBlank(node.text) && !node.image?.src && !icons.w
     setTextContent(text, empty ? '\u200b' : node.text, empty ? null : appearance.richText)
     decorateText(text)
     const rect = probe.getBoundingClientRect()

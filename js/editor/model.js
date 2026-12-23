@@ -407,3 +407,6 @@ export function chooseBalancedSide(root) {
   }
   return totals.left <= totals.right ? 'left' : 'right'
 }
+
+// 打開空的一格就離開，存的是墊著的那個看不見的字：照樣算空的
+export const isBlank = text => !String(text ?? '').replace(/\u200b/gu, '').trim()

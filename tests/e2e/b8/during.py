@@ -361,19 +361,22 @@ def replace_word(p, label):
 
 
 def untouched(p, label):
-    """12：沒改字就離開：內容一個字都不變、不多一步復原"""
+    """12：沒改字就離開：看得到的字都不變。空的一格存成墊著的那個字、結尾的換行收掉、標籤裡的換行變空格，都跟線上版同一套
+    （外審 5 輪的結論：這裡只要跟線上版走不同的路，存檔的時間點就會不一樣）"""
+    seen = lambda d: {k: ' '.join((v or '').replace('\u200b', '').split()) for k, v in d.items()}
     reload_with(p, RELATE)
     before = document(p)
     for name, node_id in (('empty', 'w'), ('newline', 'a2'), ('plain', 'b')):
         p.edit(node_id)
         p.page.keyboard.press('Enter')
-        check(f'{label}_{name}_unchanged', document(p) == before, (before, document(p)))
+        check(f'{label}_{name}_unchanged', seen(document(p)) == seen(before), (before, document(p)))
     for name, selector in (('summary', '[data-summary-node="s2"]'), ('relation', '[data-relation-label="r1"]')):
         p.dblclick_event(selector)
         p.page.evaluate("document.activeElement.blur()")
-        check(f'{label}_{name}_unchanged', document(p) == before, (before, document(p)))
-    p.act('undo')
-    check(f'{label}_no_undo_step', document(p) == before and not p.page.evaluate("async () => (await import('/js/editor/actions.js')).runAction('redo')"), document(p))
+        check(f'{label}_{name}_unchanged', seen(document(p)) == seen(before), (before, document(p)))
+    for _ in range(4):
+        p.act('undo')
+    check(f'{label}_undo_restores', document(p) == before, document(p))
 
 
 def paste_undo(p, label):
@@ -453,7 +456,7 @@ PASTE = """t => { const data = new DataTransfer(); data.setData('text/plain', t)
 
 
 def pending_autosave_keeps_newline(p, label):
-    """r2-1：前一步排定的自動存檔不能把沒動過的結尾換行吃掉"""
+    """r2-1：前一步排定的自動存檔，打開中的那一格字都還在（結尾的換行收掉，跟線上版一樣）"""
     reload_with(p, TAILED)
     p.edit('b')
     p.page.keyboard.insert_text('改過')
@@ -462,7 +465,7 @@ def pending_autosave_keeps_newline(p, label):
     p.wait(1200)
     p.page.keyboard.press('Enter')
     p.wait(900)
-    check(f'{label}_newline_kept', p.saved('a2') == 'A\n', repr(p.saved('a2')))
+    check(f'{label}_letters_kept', p.saved('a2').rstrip('\n') == 'A', repr(p.saved('a2')))
 
 
 def paste_then_delete(p, label):
@@ -578,7 +581,7 @@ def zero_width_into_empty(p, label):
     p.page.keyboard.insert_text('打')
     p.page.keyboard.press('Backspace')
     p.page.keyboard.press('Enter')
-    check(f'{label}_erased', p.saved('w') == '', repr(p.saved('w')))
+    check(f'{label}_erased', p.saved('w') in ('', '\u200b'), repr(p.saved('w')))
 
 
 def zero_width_after_erase(p, label):
@@ -603,14 +606,14 @@ def zero_width_after_erase(p, label):
         p.page.keyboard.press(leave)
         p.wait(900)
         shown = p.page.evaluate("s => document.querySelector(s + ' .mind-node__text').textContent", p.q('w'))
-        check(f'{label}_leave_{leave}', p.saved('w') == '' and shown == '\u200b', (repr(p.saved('w')), repr(shown)))
+        check(f'{label}_leave_{leave}', p.saved('w') in ('', '\u200b') and shown == '\u200b', (repr(p.saved('w')), repr(shown)))
     p.edit('w')
     p.page.keyboard.insert_text('好')
     p.page.keyboard.press('Enter')
     check(f'{label}_again', p.saved('w') == '好', repr(p.saved('w')))
     p.page.keyboard.press('Control+z')
     p.wait(300)
-    check(f'{label}_undo', p.saved('w') == '', repr(p.saved('w')))
+    check(f'{label}_undo', p.saved('w') in ('', '\u200b'), repr(p.saved('w')))
 
 
 def history_write_fails(p, label):
@@ -783,6 +786,42 @@ def no_extra_save(p, label):
     p.page.keyboard.insert_text('PQR')
     p.page.clock.run_for(210)
     check(f'{label}_preview_does_not_block', p.page.evaluate(now).endswith('PQR'), repr(p.page.evaluate(now)))
+    p.page.clock.resume()
+    # 5-1：同一個空節點打過字、再刪光之後，又打開沒改就離開：下一格的字照線上版的時間存到
+    paused(p)
+    for typed, gap in (('', 1000), ('X', 1000), (None, 1000), ('', 200)):
+        p.edit('w')
+        if typed:
+            p.page.keyboard.insert_text(typed)
+        elif typed is None:
+            p.page.keyboard.press('Control+a')
+            p.page.keyboard.press('Backspace')
+        p.page.keyboard.press('Enter')
+        p.page.clock.run_for(gap)
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('末')
+    p.page.clock.run_for(310)
+    check(f'{label}_after_erasing_again', p.page.evaluate(now).endswith('末'), repr(p.page.evaluate(now)))
+    p.page.clock.resume()
+    # 5-2：空節點打了又刪光、離開，接著把另一格刪空再按 Esc：刪空的不能被存進去
+    paused(p)
+    before = p.page.evaluate(now)
+    p.edit('w')
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(200)
+    p.edit('w')
+    p.page.keyboard.insert_text('K')
+    p.page.keyboard.press('Backspace')
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(200)
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.press('Backspace')
+    p.page.clock.run_for(200)
+    p.page.keyboard.press('Escape')
+    p.page.clock.run_for(200)
+    check(f'{label}_erased_not_saved_again', p.page.evaluate(now) == before, repr(p.page.evaluate(now)))
 
 
 def double_click_after_first_key(p, label):

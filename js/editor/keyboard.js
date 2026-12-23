@@ -439,7 +439,6 @@ export class KeyboardController {
       setLineStyle: config => this.applyLineStyle(config),
       setRichText: (html, id = this.selection.primaryId) => id ? this.manager.execute(updateRichText(this.doc, id, html)) : false,
       commitTextEdit: payload => this.commitTextEdit(payload),
-      touchTextEdit: payload => this.touchTextEdit(payload),
       previewStyle: (key, patch) => this.previewStyle(key, patch),
       commitStylePreview: (key, patch) => this.commitStylePreview(key, patch),
       previewDocumentSpacing: (key, patch) => this.previewDocumentSpacing(key, patch),
@@ -1218,12 +1217,6 @@ export class KeyboardController {
       },
       undo: () => Object.assign(this.doc.canvas, previous)
     })
-  }
-
-  // 打開一格、沒改就離開：text、richText 是照以前的寫法讀回來的，跟存的不一樣才算一次（見 CommandManager.touch）
-  touchTextEdit({ id, text, richText = null }) {
-    const node = findNode(this.doc.root, id)
-    if (node && (node.text !== text || (node.richText || null) !== richText)) this.manager.touch(id, JSON.stringify([node.text, node.richText || null]))
   }
 
   commitTextEdit(payload = {}) {

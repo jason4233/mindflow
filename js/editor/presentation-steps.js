@@ -4,7 +4,7 @@
  * 分頁：每張心智圖先一頁總覽（整張看得清楚就整張，否則中心＋第一層，再放不下就切成幾頁），
  * 接著每支第一層分支一頁；分支放不下才往下一層分。「放不放得下」由呼叫端的 fits(ids) 決定。
  */
-import { collectMapRoots, getFloatingMeta } from './model.js'
+import { collectMapRoots, getFloatingMeta, isBlank } from './model.js'
 
 export const PROGRESS_DOT_LIMIT = 20
 
@@ -173,12 +173,12 @@ export function openingPages(doc) {
   const page = (kind, label, extra) => ({ kind, label, branchId: null, ids: [], ...extra })
   const date = new Date(doc.updatedAt)
   const title = page('title', '標題', {
-    title: String(root.text || '').trim() || doc.title || '',
+    title: isBlank(root.text) ? doc.title || '' : root.text.trim(),
     date: Number.isNaN(date.getTime()) ? '' : `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`
   })
   const branches = (root.children || []).filter(child => !getFloatingMeta(child))
   if (branches.length < 2) return [title]
-  const cells = branches.map(child => ({ id: child.id, text: String(child.text || '').trim() || '（沒有文字）' }))
+  const cells = branches.map(child => ({ id: child.id, text: isBlank(child.text) ? '（沒有文字）' : child.text.trim() }))
   return [title, page('overview', '總覽', { cells })]
 }
 

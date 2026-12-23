@@ -171,7 +171,6 @@ export function initializeRelations(ctx) {
     input.value = relation.label || ''
     input.placeholder = '關聯說明'
     document.body.append(input)
-    const initial = input.value
     const text = () => input.value.replace(/[\r\n]+/gu, ' ')
     const place = () => {
       const current = document.querySelector(`[data-relation-label="${cssEscape(relationId)}"]`)
@@ -196,9 +195,8 @@ export function initializeRelations(ctx) {
       unfollow()
       window.visualViewport?.removeEventListener('resize', place)
       input.remove()
-      // 開了沒改就離開：原文的換行不能被換成空格
-      if (commit && input.value !== initial && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
-      else if (commit && input.value.replace(/[\r\n]+/gu, '').trim() !== relation.label) ctx.manager.touch(`relation ${relationId}`, relation.label)
+      // 裡面有換行的（別家匯進來的）第一次打開會換成空格，跟以前一樣算一次修改；以前是整個拿掉、兩行黏在一起
+      if (commit && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
     }
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); finish(true) }
