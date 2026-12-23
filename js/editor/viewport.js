@@ -1,17 +1,40 @@
 /**
  * 畫布 pan / zoom / fit 控制；座標以 canvas 左上角為視口原點。
  */
+import { isImeKey } from '../ime.js'
 import { getLayoutBounds } from './layout.js'
 
 const MIN_ZOOM = 0.2
+const OPEN_MIN_ZOOM = 0.7
 const MAX_ZOOM = 4
+const REVEAL_MS = 160
+const ZOOM_SETTLE_MS = 120
+
+// 讓 rect（世界座標）進到可視範圍所需的最少平移；本來就看得到就原樣回傳。
+export function computeRevealPan({ panX, panY, zoom }, rect, size, margin) {
+  const axis = (pan, start, length, total, before, after) => {
+    const screenStart = pan + start * zoom
+    const screenLength = length * zoom
+    const max = total - after - screenLength
+    // 比可視範圍還大：對齊開頭。
+    if (screenStart < before || max < before) return pan + before - screenStart
+    if (screenStart > max) return pan + max - screenStart
+    return pan
+  }
+  return {
+    panX: axis(panX, rect.x, rect.w, size.width, margin.left, margin.right),
+    panY: axis(panY, rect.y, rect.h, size.height, margin.top, margin.bottom)
+  }
+}
 
 export class ViewportController {
-  constructor({ canvas, world, zoomDisplay, onChange = () => {} }) {
+  constructor({ canvas, world, zoomDisplay, onChange = () => {}, getInsets = null }) {
     this.canvas = canvas
     this.world = world
     this.zoomDisplay = zoomDisplay
     this.onChange = onChange
+    // 回傳畫布四邊被工具列、縮放列、側欄蓋住多少；回傳 null＝照整個畫布算。
+    this.getInsets = getInsets
     this.panX = 0
     this.panY = 0
     this.zoom = 1
@@ -31,22 +54,25 @@ export class ViewportController {
     // capture 先於節點拖曳；手形模式才能可靠地把節點上的左鍵改成平移。
     this.canvas.addEventListener('pointerdown', event => this.handlePointerDown(event), true)
     this.canvas.addEventListener('click', event => {
-      if (!this.spacePressed || event.target.closest?.('.zoom-controls')) return
+      if (!this.spacePressed || presenting() || event.target.closest?.('.zoom-controls')) return
       event.preventDefault()
       event.stopImmediatePropagation()
     }, true)
     this.canvas.addEventListener('contextmenu', event => event.preventDefault())
     window.addEventListener('keydown', event => {
-      if (event.code !== 'Space' || event.repeat || isEditableTarget(event.target)) return
-      // Space 在有明確編輯目標時屬於「編輯」快捷鍵；不能先被 pan mode
-      // preventDefault，否則 KeyboardController 會把它視為已處理而 no-op。
+      if (event.code !== 'Space' || event.repeat || isImeKey(event)) return
+      // 預備輸入中的節點文字是 contenteditable，語意仍是「選取」：按住空白鍵一樣能平移
+      if (isEditableTarget(event.target) && !event.target.closest('.mind-node.is-armed')) return
+      // Space 在有明確編輯目標時屬於「編輯」快捷鍵（放開才生效）；不能 preventDefault，
+      // 否則 KeyboardController 會把它視為已處理而 no-op。
       const hasEditableSelection = this.canvas.querySelector(
         '.mind-node.is-selected, .relation-overlay.is-selected, .summary-node.is-selected'
       )
-      if (hasEditableSelection) return
+      // 焦點在按鈕上時空白鍵一律是按按鈕，跟有沒有選節點無關
+      if (event.target.closest?.('button, [role="button"]')) return
       this.spaceKeyPressed = true
       this.updatePanMode()
-      event.preventDefault()
+      if (!hasEditableSelection) event.preventDefault()
     })
     window.addEventListener('keyup', event => {
       if (event.code !== 'Space') return
@@ -78,15 +104,17 @@ export class ViewportController {
   }
 
   handlePointerDown(event) {
-    // 僅處理左鍵：右鍵交給框選/右鍵選單流程，避免干擾。
-    if (event.button !== 0) return
+    // 左鍵與中鍵：右鍵交給框選/右鍵選單流程，避免干擾。
+    const middle = event.button === 1
+    if (event.button !== 0 && !middle) return
     // 官方操作是直接拖曳空白平移；Ctrl/Meta+拖曳保留給框選。
-    if (event.target.closest?.('.zoom-controls, .minimap-panel')) return
+    if (event.target.closest?.('.zoom-controls, .minimap-panel, .node-toolbar')) return
     // overlay 的拖曳把手（概要邊界、關聯線控制點／端點）也算互動元件：這個 listener 是 capture 階段、
     // 比把手自己的 pointerdown 先跑，把手的 stopPropagation 擋不住它；若在這裡起平移，畫布會跟著指標走、
     // 指標的世界座標永遠不變，把手就「拖不動」。
-    const interactive = event.target.closest?.('.mind-node, button, input, select, textarea, [contenteditable="true"], .summary-boundary, .relation-control, .relation-endpoint')
-    const forcedPan = this.spacePressed
+    const interactive = event.target.closest?.('.mind-node, button, input, select, textarea, [contenteditable="true"], .summary-boundary, .relation-control, .relation-endpoint, .relation-overlay, .summary-bracket')
+    // 中鍵和空白鍵一樣：按在節點上也是平移；演示中手形工具讓位給翻頁點擊
+    const forcedPan = middle || (this.spacePressed && !presenting())
     const shouldPan = forcedPan || (!event.ctrlKey && !event.metaKey && !interactive)
     if (!shouldPan) return
     // 重入守衛：第二個 pointer（觸控雙指）不得覆蓋進行中的拖曳，否則舊的 window listener 永遠拆不掉
@@ -200,6 +228,33 @@ export class ViewportController {
   fit(positions, padding = 60) {
     const bounds = getLayoutBounds(positions)
     if (positions.size === 0) return
+    const width = this.canvas.clientWidth
+    const height = this.canvas.clientHeight
+    // 畫布藏著（停在大綱）量不到大小：先照 100%，切回心智圖時會自己對準
+    if (!this.initialPlacementDone && (!width || !height)) {
+      this.initialPlacementDone = true
+      this.zoom = 1
+      this.apply()
+      // 從首頁的搜尋結果點進來：照樣選到那個節點
+      const focusId = new URLSearchParams(window.location.search).get('focus')
+      if (focusId && positions.has(focusId)) window.dispatchEvent(new CustomEvent('mindflow:focusnode', { detail: { id: focusId } }))
+      return
+    }
+    const insets = this.getInsets?.() || null
+    const side = value => Math.max(padding, value || 0)
+    const box = { left: side(insets?.left), top: side(insets?.top), right: side(insets?.right), bottom: side(insets?.bottom) }
+    const contentWidth = Math.max(1, bounds.width)
+    const contentHeight = Math.max(1, bounds.height)
+    // 適應只縮小、不放大：小圖撐滿整個畫面反而不好讀。
+    const fitted = Math.max(MIN_ZOOM, Math.min(1,
+      Math.max(1, width - box.left - box.right) / contentWidth,
+      Math.max(1, height - box.top - box.bottom) / contentHeight))
+    const show = (zoom, area) => {
+      this.zoom = zoom
+      this.panX = (area.left + width - area.right - (bounds.minX + bounds.maxX) * zoom) / 2
+      this.panY = (area.top + height - area.bottom - (bounds.minY + bounds.maxY) * zoom) / 2
+      this.apply()
+    }
     if (!this.initialPlacementDone) {
       this.initialPlacementDone = true
       this.zoom = 1
@@ -210,19 +265,26 @@ export class ViewportController {
         window.dispatchEvent(new CustomEvent('mindflow:focusnode', { detail: { id: focusId } }))
         return
       }
-      this.panX = (this.canvas.clientWidth - (bounds.minX + bounds.maxX)) / 2
-      this.panY = (this.canvas.clientHeight - (bounds.minY + bounds.maxY)) / 2
-      this.apply()
+      // 100% 置中就整張看得到的維持原樣；看不到才縮小，最多縮到七成（再小字就不能讀，要看整張按「適應」）；手機不縮。
+      const half = { x: contentWidth / 2, y: contentHeight / 2 }
+      const whole = !insets || (width / 2 - half.x >= insets.left && width / 2 + half.x <= width - insets.right &&
+        height / 2 - half.y >= insets.top && height / 2 + half.y <= height - insets.bottom)
+      show(whole ? 1 : Math.max(fitted, OPEN_MIN_ZOOM), whole ? { left: 0, top: 0, right: 0, bottom: 0 } : box)
       return
     }
-    const availableWidth = Math.max(1, this.canvas.clientWidth - padding * 2)
-    const availableHeight = Math.max(1, this.canvas.clientHeight - padding * 2)
-    const contentWidth = Math.max(1, bounds.width)
-    const contentHeight = Math.max(1, bounds.height)
-    this.zoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Math.min(availableWidth / contentWidth, availableHeight / contentHeight)))
-    this.panX = (this.canvas.clientWidth - (bounds.minX + bounds.maxX) * this.zoom) / 2
-    this.panY = (this.canvas.clientHeight - (bounds.minY + bounds.maxY) * this.zoom) / 2
-    this.apply()
+    show(fitted, box)
+  }
+
+  // 選到畫面外的節點時把它帶進來。過渡用 CSS，不擋下一個按鍵；結束後再通知一次讓浮層對位。
+  reveal(position, margin) {
+    const size = { width: this.canvas.clientWidth, height: this.canvas.clientHeight }
+    if (!position || !size.width || !size.height || !this.initialPlacementDone) return false
+    const next = computeRevealPan(this.getState(), position, size, margin)
+    if (Math.abs(next.panX - this.panX) < 0.5 && Math.abs(next.panY - this.panY) < 0.5) return false
+    this.panX = next.panX
+    this.panY = next.panY
+    this.apply({ animate: true })
+    return true
   }
 
   centerOn(position) {
@@ -257,7 +319,19 @@ export class ViewportController {
     return () => this.listeners.delete(listener)
   }
 
-  apply() {
+  // 樣式要照倍率調大小的（好點的範圍）才用 --zoom。改它會讓每個節點重算樣式，縮放停了再改，縮放途中才不卡。
+  publishZoom() {
+    window.clearTimeout(this.zoomTimer)
+    const publish = () => { this.publishedZoom = this.zoom; this.world.style.setProperty('--zoom', String(this.zoom)) }
+    if (this.publishedZoom === undefined) publish()
+    else if (this.publishedZoom !== this.zoom) this.zoomTimer = window.setTimeout(publish, ZOOM_SETTLE_MS)
+  }
+
+  apply({ animate = false } = {}) {
+    window.clearTimeout(this.revealTimer)
+    this.world.classList.toggle('is-revealing', animate)
+    if (animate) this.revealTimer = window.setTimeout(() => this.apply(), REVEAL_MS + 20)
+    this.publishZoom()
     this.world.style.transform = `translate(${this.panX}px, ${this.panY}px) scale(${this.zoom})`
     if (this.zoomDisplay) this.zoomDisplay.textContent = `${Math.round(this.zoom * 100)}%`
     const state = this.getState()
@@ -272,4 +346,8 @@ export class ViewportController {
 
 function isEditableTarget(target) {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+}
+
+function presenting() {
+  return document.body.classList.contains('is-presentation-mode')
 }

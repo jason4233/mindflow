@@ -2,10 +2,15 @@
  * MindFlow 文件的純邏輯匯出器；只回傳字串，不下載檔案、不存取 DOM。
  */
 import { getLayoutBounds, layout } from '../editor/layout.js'
-import { buildMapContext, buildMapRootLookup, collectMapRoots, getFloatingMeta, serializeDoc, walkNodes } from '../editor/model.js'
-import { getConnectionPath } from '../editor/render.js'
+import { buildMapContext, collectMapRoots, getFloatingMeta, serializeDoc, visibleNodeIds, walkNodes } from '../editor/model.js'
+import { buildBranchLookup, getConnectionPath, watermarkText } from '../editor/render.js'
 import { summaryGeometry } from '../editor/summary-geometry.js'
+import { RELATION_DEFAULT_STYLE, cubicPoint, relationArrow, relationDash, relationGeometry } from '../editor/relation-geometry.js'
+import { imageBox } from '../editor/image-box.js'
+import { iconStripSize } from '../editor/icon-strip.js'
 import { getLineAppearance, getNodeAppearance, getTheme } from '../editor/themes.js'
+
+import { LINK_PREFIX, NOTE_PREFIX, signOutline } from './signature.js'
 
 const DEFAULT_MARGIN = 80
 const DEFAULT_MAX_TEXT_WIDTH = 220
@@ -21,12 +26,31 @@ export function exportDocumentJson(doc, options = {}) {
   return space ? JSON.stringify(JSON.parse(json), null, clampInteger(space, 0, 10)) : json
 }
 
-/** 匯出以兩個空白為一層的純文字大綱。 */
+/**
+ * 匯出以兩個空白為一層的純文字大綱。
+ * own=true（使用者下載的檔）：多寫備註、連結兩種行，最後加看不見的記號，匯回來才一字不差。
+ */
 export function exportDocumentTxt(doc, options = {}) {
-  const indent = typeof options.indent === 'string' ? options.indent : DEFAULT_INDENT
-  return outlineRows(doc?.root)
-    .map(({ node, depth }) => `${indent.repeat(depth)}${escapeOutlineText(node.text)}`)
-    .join('\n')
+  const own = Boolean(options.own)
+  const indent = !own && typeof options.indent === 'string' ? options.indent : DEFAULT_INDENT
+  const lines = []
+  for (const { node, depth } of outlineRows(doc?.root)) {
+    lines.push(`${indent.repeat(depth)}${own ? escapeOwnText(node.text) : escapeOutlineText(node.text)}`)
+    if (own) lines.push(...metaLines(node, indent.repeat(depth + 1)))
+  }
+  const text = lines.join('\n')
+  return own ? signOutline(text, 'txt') : text
+}
+
+const escapeLine = value => value === '' ? '' : escapeOutlineText(value).replace(/\ufeff/g, '\\ufeff')
+// 節點文字剛好長得像備註行、連結行時，第一個字改用跳脫寫法
+const escapeOwnText = value => escapeOutlineText(value).replace(/\ufeff/g, '\\ufeff')
+  .replace(/^(?=備註：|連結：)./u, character => `\\u${character.charCodeAt(0).toString(16)}`)
+
+function metaLines(node, pad) {
+  const lines = typeof node.notes === 'string' ? node.notes.split('\n').map(line => `${pad}${NOTE_PREFIX}${escapeLine(line)}`) : []
+  if (node.link) lines.push(`${pad}${LINK_PREFIX}${node.link}`)
+  return lines
 }
 
 /** 匯出標準 Markdown：根節點是 H1，其餘節點是縮排項目。 */
@@ -34,20 +58,25 @@ export function exportDocumentMarkdown(doc, options = {}) {
   const rows = outlineRows(doc?.root)
   if (rows.length === 0) return ''
 
-  const indent = typeof options.indent === 'string' ? options.indent : DEFAULT_INDENT
+  const own = Boolean(options.own)
+  const indent = !own && typeof options.indent === 'string' ? options.indent : DEFAULT_INDENT
+  const escape = own ? escapeOwnText : escapeOutlineText
   const lines = []
   for (const { node, depth } of rows) {
     // 每張圖各自是一個 H1 段落：獨立心智圖不是主圖的項目
     if (depth === 0) {
       if (lines.length > 0) lines.push('')
-      lines.push(`# ${escapeOutlineText(node.text)}`)
+      lines.push(`# ${escape(node.text)}`)
+      if (own) lines.push(...metaLines(node, ''))
       lines.push('')
       continue
     }
-    lines.push(`${indent.repeat(Math.max(0, depth - 1))}- ${escapeOutlineText(node.text)}`)
+    lines.push(`${indent.repeat(Math.max(0, depth - 1))}- ${escape(node.text)}`)
+    if (own) lines.push(...metaLines(node, indent.repeat(depth)))
   }
   while (lines.length > 0 && lines.at(-1) === '') lines.pop()
-  return lines.join('\n')
+  const text = lines.join('\n')
+  return own ? signOutline(text, 'markdown') : text
 }
 
 /**
@@ -96,8 +125,11 @@ export function documentToSvg(doc, options = {}) {
   const workingDoc = { ...doc, root: workingRoot }
   const textLayouts = new Map()
   const measure = (node, depth) => measureSvgNode(node, depth, activeTheme, textLayouts, options)
-  const positions = layout(workingDoc, measure)
-  applyDocumentSpacing(positions, workingDoc, doc.canvas)
+  // 有畫面座標就照畫面：節點大小是瀏覽器量的，關聯線才會跟畫布上同一條
+  // 座標少了看得見的節點（剛新增還沒重畫）就不能用，否則匯出會漏掉它
+  const covers = positions => visibleNodeIds(workingRoot).every(id => positions.has(id))
+  const screen = !options.includeCollapsedChildren && options.positions?.size && covers(options.positions) ? options.positions : null
+  const positions = screen || layout(workingDoc, measure)
 
   const nodes = new Map()
   const parents = new Map()
@@ -115,7 +147,22 @@ export function documentToSvg(doc, options = {}) {
   // overlay 幾何先算好，才能把關聯線標籤與概要括弧納入畫布邊界，避免匯出後被裁掉。
   const relationLayer = svgRelations(doc.relations, positions)
   const summaryLayer = svgSummaries(doc.summaries, nodes, positions, doc.layout)
-  const bounds = expandBounds(getLayoutBounds(positions), [...relationLayer.boxes, ...summaryLayer.boxes])
+  // 畫面上的圖示在節點框裡、文字左邊（節點寬度已經包含它）
+  const iconStrips = []
+  // 有畫面快照（dom-snapshot.js）的節點，內容照快照畫，圖示、照片、文字都不另外重畫
+  const painted = screen && options.painted?.size ? options.painted : new Map()
+  if (screen) {
+    for (const [id, position] of positions) {
+      if (painted.has(id)) continue
+      const node = nodes.get(id)?.node
+      const labels = Array.isArray(node?.icons) ? node.icons.map(exportIconLabel).filter(Boolean).join(' ') : ''
+      if (!labels) continue
+      const paddingX = finiteNumber(getNodeAppearance(node, nodes.get(id).depth, activeTheme).paddingX, 14, 0, 120)
+      iconStrips.push({ x: position.x + paddingX, y: position.y + position.h / 2, labels })
+    }
+  }
+  const iconBoxes = iconStrips.map(({ x, y, labels }) => ({ minX: x, minY: y - 11, maxX: x + estimateTextWidth(labels, 14), maxY: y + 11 }))
+  const bounds = expandBounds(getLayoutBounds(positions), [...relationLayer.boxes, ...summaryLayer.boxes, ...iconBoxes, ...Array.from(painted.values(), item => item.box)])
   const width = Math.max(1, Math.ceil(bounds.width + margin * 2))
   const height = Math.max(1, Math.ceil(bounds.height + margin * 2))
   const offsetX = margin - bounds.minX
@@ -127,6 +174,10 @@ export function documentToSvg(doc, options = {}) {
 
   if (!transparent) {
     pieces.push(`<rect width="100%" height="100%" fill="${escapeXml(resolveCanvasColor(doc, activeTheme))}"/>`)
+  }
+  const watermark = doc.canvas?.watermark
+  if (watermark?.enabled) {
+    pieces.push(`<defs><pattern id="mf-watermark" width="260" height="150" patternUnits="userSpaceOnUse">${watermarkText(watermark)}</pattern></defs><rect data-watermark="true" width="100%" height="100%" fill="url(#mf-watermark)"/>`)
   }
   pieces.push(`<g transform="translate(${formatNumber(offsetX)} ${formatNumber(offsetY)})">`)
 
@@ -147,10 +198,22 @@ export function documentToSvg(doc, options = {}) {
     if (!record) continue
     const branchColor = branches.get(id) || activeTheme.branchPalette[0]
     const appearance = getNodeAppearance(record.node, record.depth, activeTheme)
-    const textLayout = textLayouts.get(id) || measureSvgNode(record.node, record.depth, activeTheme, textLayouts, options).textLayout
-    pieces.push(svgNode(record.node, position, appearance, branchColor, textLayout))
+    const snapshot = painted.get(id)
+    // 有圖示時文字只用右邊剩下的寬度
+    const strip = screen && !snapshot ? iconStripSize(record.node).w : 0
+    const textLayout = snapshot ? null : textLayouts.get(id)
+      || { ...fitSvgText(record.node, record.depth, { ...position, w: position.w - strip }, activeTheme, options), offsetX: strip }
+    pieces.push(svgNode(record.node, position, appearance, branchColor, textLayout, snapshot?.markup))
   }
 
+  for (const { x, y, labels } of iconStrips) {
+    pieces.push(`<text data-node-icons="true" x="${formatNumber(x)}" y="${formatNumber(y)}" dominant-baseline="central" font-family="${OVERLAY_FONT_FAMILY}" font-size="14">${escapeXml(labels)}</text>`)
+  }
+  // PDF 分頁用：節點與標籤在圖上的上下範圍
+  options.boxes?.push(...[
+    ...Array.from(positions, ([id, position]) => painted.get(id)?.box || { minX: position.x, maxX: position.x + position.w, minY: position.y, maxY: position.y + position.h }),
+    ...relationLayer.labels, ...summaryLayer.labels, ...iconBoxes
+  ].map(box => [box.minY + offsetY, box.maxY + offsetY, box.minX + offsetX, box.maxX + offsetX]))
   pieces.push('</g></svg>')
   return pieces.join('')
 }
@@ -190,8 +253,10 @@ function escapeOutlineText(value) {
 
   // 首尾空白若不跳脫，會與縮排或編輯器自動 trim 混在一起。
   escaped = escaped.replace(/^ +/, spaces => '\\s'.repeat(spaces.length))
-  escaped = escaped.replace(/ +$/, spaces => '\\s'.repeat(spaces.length))
-  return escaped
+  // 不用 / +$/：中間一長串空格時它會越跑越慢
+  let end = escaped.length
+  while (end > 0 && escaped[end - 1] === ' ') end -= 1
+  return escaped.slice(0, end) + '\\s'.repeat(escaped.length - end)
 }
 
 function wordOutlineHtml(root, skipIndependent = false) {
@@ -233,7 +298,7 @@ function measureSvgNode(node, depth, activeTheme, cache, options) {
   const fontSize = finiteNumber(appearance.fontSize, depth === 0 ? 17 : 14, 8, 96)
   const paddingX = finiteNumber(appearance.paddingX, depth === 0 ? 22 : 14, 0, 120)
   const paddingY = finiteNumber(appearance.paddingY, depth === 0 ? 12 : 8, 0, 120)
-  const maxTextWidth = finiteNumber(options.maxTextWidth, DEFAULT_MAX_TEXT_WIDTH, 40, 2000)
+  const maxTextWidth = finiteNumber(options.maxTextWidth, DEFAULT_MAX_TEXT_WIDTH, 1, 2000)
   const lineHeight = fontSize * finiteNumber(appearance.lineHeight, 1.35, 0.8, 4)
   const textLayout = wrapSvgRichText(node.richText, node.text, fontSize, maxTextWidth)
   const iconLabels = Array.isArray(node.icons) ? node.icons.map(exportIconLabel).filter(Boolean) : []
@@ -259,6 +324,24 @@ function measureSvgNode(node, depth, activeTheme, cache, options) {
   }
   cache.set(node.id, result.textLayout)
   return result
+}
+
+// 節點框是畫面量好的：估算字寬偏大而多折行時放寬，圖示另外畫
+function fitSvgText(node, depth, position, activeTheme, options) {
+  const appearance = getNodeAppearance(node, depth, activeTheme)
+  const paddingY = finiteNumber(appearance.paddingY, depth === 0 ? 12 : 8, 0, 120)
+  const imageHeight = node.image?.src ? imageBox(node.image).height + 10 : 0
+  const paddingX = finiteNumber(appearance.paddingX, depth === 0 ? 22 : 14, 0, 120)
+  // 一行不能比節點框寬：拖窄的節點要跟著折行
+  const inner = Math.max(1, position.w - Math.min(8, paddingX * 2))
+  let maxTextWidth = Math.min(inner, finiteNumber(options.maxTextWidth, DEFAULT_MAX_TEXT_WIDTH, 40, 2000))
+  let textLayout
+  do {
+    textLayout = measureSvgNode({ ...node, icons: [] }, depth, activeTheme, new Map(), { ...options, maxTextWidth }).textLayout
+    if (maxTextWidth >= inner) break
+    maxTextWidth = Math.min(inner, maxTextWidth * 1.15)
+  } while (textLayout.lines.length > Math.max(1, Math.floor((position.h - paddingY * 2 - imageHeight) / textLayout.lineHeight + 0.25)))
+  return textLayout
 }
 
 function wrapSvgText(value, fontSize, maxWidth) {
@@ -421,34 +504,40 @@ function svgConnection(parent, child, appearance, connector) {
 function svgRelations(relations, positions) {
   const pieces = []
   const boxes = []
-  if (!Array.isArray(relations)) return { pieces, boxes }
+  const labels = []
+  if (!Array.isArray(relations)) return { pieces, boxes, labels }
   for (const relation of relations) {
-    const from = positions.get(relation?.fromId)
-    const to = positions.get(relation?.toId)
-    if (!from || !to) continue
-    const start = { x: from.x + from.w / 2, y: from.y + from.h / 2 }
-    const end = { x: to.x + to.w / 2, y: to.y + to.h / 2 }
-    const cp1 = validPoint(relation.cp1) || { x: start.x + (end.x - start.x) * 0.35, y: start.y - 30 }
-    const cp2 = validPoint(relation.cp2) || { x: start.x + (end.x - start.x) * 0.65, y: end.y - 30 }
-    const color = safeString(relation.style?.color || relation.color || '#f59e0b')
-    const width = finiteNumber(relation.style?.width ?? relation.width, 2, 0.5, 30)
-    pieces.push(`<path d="M ${formatNumber(start.x)} ${formatNumber(start.y)} C ${formatNumber(cp1.x)} ${formatNumber(cp1.y)}, ${formatNumber(cp2.x)} ${formatNumber(cp2.y)}, ${formatNumber(end.x)} ${formatNumber(end.y)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${formatNumber(width)}" stroke-dasharray="7 5" stroke-linecap="round"/>`)
+    const geometry = relation && relationGeometry(positions, relation)
+    if (!geometry) continue
+    const { start, end, cp1, cp2 } = geometry
+    const color = safeString(relation.style?.color || RELATION_DEFAULT_STYLE.color)
+    const width = finiteNumber(relation.style?.width, RELATION_DEFAULT_STYLE.width, 1, 8)
+    const dash = relationDash(relation.style?.lineStyle || RELATION_DEFAULT_STYLE.lineStyle)
+    pieces.push(`<path data-relation-id="${escapeXml(relation.id || '')}" d="M ${formatNumber(start.x)} ${formatNumber(start.y)} C ${formatNumber(cp1.x)} ${formatNumber(cp1.y)}, ${formatNumber(cp2.x)} ${formatNumber(cp2.y)}, ${formatNumber(end.x)} ${formatNumber(end.y)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${formatNumber(width)}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>`)
+    pieces.push(`<path data-relation-arrow="${escapeXml(relation.id || '')}" d="${relationArrow(geometry, width)}" fill="${escapeXml(color)}"/>`)
+    // 外彎、拖過控制點的線會超出節點範圍，整條都要留在畫布裡
+    for (let step = 0; step <= 20; step += 1) {
+      const point = cubicPoint(start, cp1, cp2, end, step / 20)
+      boxes.push({ minX: point.x - width, minY: point.y - width, maxX: point.x + width, maxY: point.y + width })
+    }
 
     const label = safeString(relation.label).trim()
     if (!label) continue
     // 與畫面一致：標籤釘在曲線 t=0.5 的位置，寬度沿用 relations.js drawRelations 的估算。
-    const middle = cubicPoint(start, cp1, cp2, end, 0.5)
+    const middle = geometry.label
     const labelWidth = Math.max(48, Math.min(180, label.length * 14 + 16))
     pieces.push(`<g transform="translate(${formatNumber(middle.x)} ${formatNumber(middle.y)})"><rect x="${formatNumber(-labelWidth / 2)}" y="-13" width="${formatNumber(labelWidth)}" height="26" rx="7" fill="#ffffff" stroke="#f1a56f" stroke-width="1"/><text x="0" y="1" text-anchor="middle" dominant-baseline="middle" font-family="${OVERLAY_FONT_FAMILY}" font-size="12" font-weight="600" fill="#7c3b11">${escapeXml(label)}</text></g>`)
-    boxes.push({ minX: middle.x - labelWidth / 2, minY: middle.y - 13, maxX: middle.x + labelWidth / 2, maxY: middle.y + 13 })
+    labels.push({ minX: middle.x - labelWidth / 2, minY: middle.y - 13, maxX: middle.x + labelWidth / 2, maxY: middle.y + 13 })
+    boxes.push(labels.at(-1))
   }
-  return { pieces, boxes }
+  return { pieces, boxes, labels }
 }
 
 function svgSummaries(summaries, nodes, positions, layoutName) {
   const pieces = []
   const boxes = []
-  if (!Array.isArray(summaries)) return { pieces, boxes }
+  const labels = []
+  if (!Array.isArray(summaries)) return { pieces, boxes, labels }
   for (const summary of summaries) {
     const parent = nodes.get(summary?.parentId)?.node
     if (!parent) continue
@@ -472,6 +561,7 @@ function svgSummaries(summaries, nodes, positions, layoutName) {
     pieces.push(`<path d="${geometry.path}" stroke="${escapeXml(strokeColor)}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"${dash ? ` stroke-dasharray="${dash}"` : ''} fill="none"/>`)
     pieces.push(`<rect x="${formatNumber(labelLeft)}" y="${formatNumber(labelTop)}" width="${formatNumber(labelWidth)}" height="${SUMMARY_LABEL_HEIGHT}" rx="9" fill="${escapeXml(labelFill)}" stroke="#f2b487" stroke-width="1"/>`)
     pieces.push(`<text x="${formatNumber(labelLeft + 10)}" y="${formatNumber(labelTop + SUMMARY_LABEL_HEIGHT / 2)}" dominant-baseline="central" font-family="${OVERLAY_FONT_FAMILY}" font-size="12" font-weight="600" fill="#7c3b11">${escapeXml(text)}</text>`)
+    labels.push({ minX: labelLeft, maxX: labelLeft + labelWidth, minY: labelTop, maxY: labelTop + SUMMARY_LABEL_HEIGHT })
     boxes.push({
       minX: Math.min(geometry.bounds.minX, labelLeft),
       minY: Math.min(geometry.bounds.minY, labelTop),
@@ -479,10 +569,10 @@ function svgSummaries(summaries, nodes, positions, layoutName) {
       maxY: Math.max(geometry.bounds.maxY, labelTop + SUMMARY_LABEL_HEIGHT)
     })
   }
-  return { pieces, boxes }
+  return { pieces, boxes, labels }
 }
 
-function svgNode(node, position, appearance, branchColor, textLayout) {
+function svgNode(node, position, appearance, branchColor, textLayout, painted) {
   const x = position.x
   const y = position.y
   const w = position.w
@@ -516,6 +606,11 @@ function svgNode(node, position, appearance, branchColor, textLayout) {
     pieces.push(`<rect x="${formatNumber(x)}" y="${formatNumber(y)}" width="${formatNumber(w)}" height="${formatNumber(h)}" rx="${formatNumber(radius)}" fill="${escapeXml(fill)}" ${strokeAttrs}/>`)
   }
 
+  if (!textLayout) {
+    pieces.push(painted, '</g>')
+    return pieces.join('')
+  }
+
   if (node.image?.src && String(node.image.src).startsWith('data:image/')) {
     const imageWidth = Math.min(w, finiteNumber(node.image.w, 0, 0, w))
     const imageHeight = Math.min(h * 0.6, finiteNumber(node.image.h, 0, 0, h * 0.6))
@@ -525,7 +620,8 @@ function svgNode(node, position, appearance, branchColor, textLayout) {
   }
 
   const anchor = appearance.textAlign === 'left' ? 'start' : appearance.textAlign === 'right' ? 'end' : 'middle'
-  const textX = anchor === 'start' ? x + 8 : anchor === 'end' ? x + w - 8 : x + w / 2
+  const offsetX = textLayout.offsetX || 0
+  const textX = anchor === 'start' ? x + 8 + offsetX : anchor === 'end' ? x + w - 8 : x + (w + offsetX) / 2
   const lineHeight = textLayout.lineHeight
   const textAreaCenterY = y + h / 2 + (textLayout.imageHeight || 0) / 2
   const firstY = textAreaCenterY - ((textLayout.lines.length - 1) * lineHeight) / 2
@@ -608,23 +704,6 @@ function svgRunAttributes(style = {}) {
   return attributes.length > 0 ? ` ${attributes.join(' ')}` : ''
 }
 
-function buildBranchLookup(root, activeTheme) {
-  const palette = activeTheme.branchPalette
-  const lookup = new Map([[root.id, palette[0]]])
-  const children = Array.isArray(root.children) ? root.children : []
-  children.forEach((branch, index) => {
-    const color = activeTheme.rainbow ? palette[index % palette.length] : palette[0]
-    const stack = [branch]
-    while (stack.length > 0) {
-      const node = stack.pop()
-      lookup.set(node.id, color)
-      const nested = Array.isArray(node.children) ? node.children : []
-      for (let childIndex = nested.length - 1; childIndex >= 0; childIndex -= 1) stack.push(nested[childIndex])
-    }
-  })
-  return lookup
-}
-
 function expandedClone(root) {
   const clone = typeof structuredClone === 'function'
     ? structuredClone(root)
@@ -639,30 +718,6 @@ function expandedClone(root) {
   return clone
 }
 
-function applyDocumentSpacing(positions, doc, canvas) {
-  const rootId = doc?.root?.id
-  const mapRoots = buildMapRootLookup(doc?.root)
-  const root = positions.get(rootId)
-  if (!root) return
-  const horizontalScale = Math.max(0.72, Math.min(2.4, 1 + ((Number(canvas?.spacingH) || 30) - 30) / 50))
-  const verticalScale = Math.max(0.72, Math.min(2.4, 1 + ((Number(canvas?.spacingV) || 30) - 30) / 50))
-  if (horizontalScale === 1 && verticalScale === 1) return
-  // 與畫面渲染相同：只縮放節點中心距離，節點本身尺寸不變；每張圖以自己的 root 為中心，
-  // 否則調過間距的文件匯出時會把獨立心智圖拉離它的座標。
-  for (const [id, position] of positions) {
-    const mapRootId = mapRoots.get(id) || rootId
-    if (id === mapRootId) continue
-    const mapRoot = positions.get(mapRootId)
-    if (!mapRoot) continue
-    const rootCenterX = mapRoot.x + mapRoot.w / 2
-    const rootCenterY = mapRoot.y + mapRoot.h / 2
-    const centerX = position.x + position.w / 2
-    const centerY = position.y + position.h / 2
-    position.x = rootCenterX + (centerX - rootCenterX) * horizontalScale - position.w / 2
-    position.y = rootCenterY + (centerY - rootCenterY) * verticalScale - position.h / 2
-  }
-}
-
 function resolveCanvasColor(doc, activeTheme) {
   const candidate = String(doc?.canvas?.background || activeTheme.canvasBg || '#ffffff').trim()
   // CSS gradient 不能直接放進 SVG fill；此處安全回退到主題底色。
@@ -675,21 +730,6 @@ function emptySvg(doc, margin, transparent) {
   const size = Math.max(1, Math.ceil(margin * 2))
   const background = transparent ? '' : `<rect width="100%" height="100%" fill="${escapeXml(doc?.canvas?.background || '#ffffff')}"/>`
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${background}</svg>`
-}
-
-function validPoint(value) {
-  const x = Number(value?.x)
-  const y = Number(value?.y)
-  return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null
-}
-
-// 與 js/editor/relations.js 的 cubicPoint 同式；io 層自帶一份，不相依編輯器 overlay 模組。
-function cubicPoint(p0, p1, p2, p3, t) {
-  const a = (1 - t) ** 3
-  const b = 3 * (1 - t) ** 2 * t
-  const c = 3 * (1 - t) * t ** 2
-  const d = t ** 3
-  return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y }
 }
 
 function expandBounds(bounds, boxes) {

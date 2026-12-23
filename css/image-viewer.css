@@ -1,0 +1,90 @@
+/* 看大圖，以及版本預覽共用的全螢幕框和工具列 */
+dialog.image-viewer,
+dialog.version-preview {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom);
+  border: 0;
+  overflow: hidden;
+}
+
+dialog.image-viewer[open],
+dialog.version-preview[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+dialog.image-viewer { color: #fff; background: rgb(15 20 28 / 97%); }
+
+.image-viewer__stage,
+.version-preview__stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  cursor: grab;
+  user-select: none;
+}
+
+/* 透明底的圖：後面鋪棋盤格，黑色和白色的線條都看得到 */
+.image-viewer__stage img {
+  background: repeating-conic-gradient(#cbd5e1 0 25%, #fff 0 50%) 0 0 / 20px 20px;
+}
+
+.image-viewer__stage img.is-tiny { image-rendering: pixelated; }
+
+.image-viewer__message {
+  position: absolute;
+  top: 45%;
+  left: 24px;
+  right: 24px;
+  margin: 0;
+  text-align: center;
+  font-size: 16px;
+  line-height: 1.6;
+  pointer-events: none;
+}
+
+.viewer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+}
+
+.viewer-bar button {
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid rgb(148 163 184 / 60%);
+  border-radius: 9px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.viewer-bar button:disabled { opacity: .35; cursor: default; }
+
+.viewer-bar span {
+  min-width: 44px;
+  text-align: center;
+  font-size: 13px;
+}
+
+/* 手機：版本預覽的工具列要擠在一排 */
+@media (max-width: 480px) {
+  .viewer-bar { gap: 4px; padding: 8px 4px; }
+  .viewer-bar button { min-width: 36px; padding: 0 7px; font-size: 13px; }
+  .viewer-bar span { min-width: 38px; }
+}

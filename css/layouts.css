@@ -179,7 +179,7 @@
 .outline-header strong { font-size: 18px; }
 
 .outline-header span {
-  color: #8a94a3;
+  color: #5b6779;
   font-size: 10px;
 }
 
@@ -202,15 +202,30 @@
 .editor-shell[data-view-mode="split"] .outline-header > span { display: none; }
 
 .outline-row {
+  --outline-col: 18px;
+  position: relative;
   min-height: 38px;
   display: grid;
-  grid-template-columns: 18px minmax(0, 1fr);
+  grid-template-columns: var(--outline-col) minmax(0, 1fr);
   align-items: start;
   gap: 8px;
   margin: 2px 0;
   padding: 5px 10px 5px calc(10px + var(--outline-depth) * 24px);
   border: 1px solid transparent;
   border-radius: 8px;
+  scroll-margin: 140px 0 48px;
+}
+
+/* 引導線：第二層以下，每個上層一條，對在那一層圓點的正下方 */
+.outline-row::before {
+  content: '';
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  left: calc(34px + var(--outline-col) / 2);
+  width: calc((var(--outline-depth) - 1) * 24px);
+  background: repeating-linear-gradient(to right, #94a3b8 0 1px, transparent 1px 24px);
+  pointer-events: none;
 }
 
 .outline-row.is-selected {
@@ -219,13 +234,54 @@
 }
 
 .outline-marker {
-  padding-top: 4px;
-  color: #a5afbd;
-  font-size: 9px;
-  text-align: center;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
-.outline-row[data-depth="0"] .outline-marker { color: var(--editor-orange); }
+.outline-marker::after {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #5b6779;
+}
+
+.outline-row[data-depth="1"] .outline-marker::after { width: 8px; height: 8px; background: #303848; }
+
+/* 有下級的圓點換成三角（可以點） */
+.outline-row[data-branch] .outline-marker { cursor: pointer; }
+.outline-row[data-branch] .outline-marker::after { width: 10px; height: 8px; border-radius: 0; clip-path: polygon(0 0, 100% 0, 50% 100%); }
+.outline-row[data-branch="closed"] .outline-marker::after { width: 8px; height: 10px; clip-path: polygon(0 0, 100% 50%, 0 100%); }
+
+.outline-row[hidden] { display: none; }
+.outline-row > * { grid-row: 1; }
+.outline-marker { grid-column: 1; }
+.outline-text,
+.outline-extras { grid-column: -2 / -1; }
+
+/* 空白列上的「（圖片）」之類：墊在游標後面，點不到 */
+.outline-extras { display: none; padding: 3px 5px; color: #5b6779; font-size: 13px; line-height: 20px; pointer-events: none; z-index: 1; }
+.outline-row.is-blank .outline-extras { display: block; }
+
+.outline-tools { margin-left: auto; }
+.outline-tools button {
+  min-height: 28px;
+  padding: 0 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  color: #303848;
+  background: #fff;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* 中心主題當標題：不放圓點；有下級才留三角 */
+.outline-row[data-depth="0"]:not([data-branch]) { grid-template-columns: minmax(0, 1fr); }
+.outline-row[data-depth="0"]:not([data-branch]) .outline-marker { display: none; }
+.outline-row[data-depth="0"] .outline-text { color: #111827; font-size: 20px; font-weight: 700; }
+.outline-row[data-depth="1"] .outline-text { font-size: 15px; font-weight: 700; }
 
 .outline-text {
   min-width: 0;
@@ -321,10 +377,41 @@
   .outline-header { padding: 128px 16px 12px; }
   .outline-header > span { display: none; }
   .outline-list { width: calc(100% - 16px); }
+  .outline-row { scroll-margin-top: 190px; }
+  .outline-header { align-items: center; gap: 8px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   .mind-node.is-layout-moving { transition-duration: 0ms; }
   .connections-layer.is-layout-transitioning .connection-path { animation: none; }
   .layout-card { transition-duration: 0ms; }
+}
+
+.outline-indent-bar {
+  position: fixed;
+  z-index: 60;
+  right: 8px;
+  bottom: calc(max(var(--mobile-keyboard-inset, 0px), 70px) + 8px);
+  display: flex;
+  gap: 8px;
+}
+.outline-indent-bar[hidden] { display: none; }
+.outline-indent-bar button {
+  min-width: 76px;
+  min-height: 44px;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  color: #1f2937;
+  background: #fff;
+  box-shadow: 0 6px 18px rgb(15 23 42 / 18%);
+  font-size: 15px;
+}
+@media (pointer: coarse) {
+  /* 三角 44×44，整顆在自己那一列裡 */
+  .outline-row { --outline-col: 44px; min-height: 46px; column-gap: 0; padding-top: 0; padding-bottom: 0; }
+  .outline-marker { height: 44px; }
+  .outline-text, .outline-extras { align-self: start; margin-top: 9px; }
+  .outline-row[data-depth="0"] .outline-text { margin-top: 5px; }
+  .outline-tools button { min-height: 44px; min-width: 72px; }
+  .outline-list { padding-bottom: calc(var(--mobile-keyboard-inset, 0px) + 140px); }
 }

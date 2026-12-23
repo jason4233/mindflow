@@ -7,8 +7,9 @@ import { getMobileSyncApi, protectSyncAppliedReload } from '../settings.js'
 import { initializeMobileApp } from '../mobile-app.mjs'
 import { createMeasureFn, render } from './render.js'
 import { layout } from './layout.js'
-import { CommandManager, moveNode, toggleCollapse, updateDocumentTitle, updateText } from './commands.js'
-import { findNode } from './model.js'
+import { withImageSize } from './image-box.js'
+import { CommandManager, toggleCollapse, updateDocumentTitle, updateText } from './commands.js'
+import { findNode, visibleNodeIds } from './model.js'
 import { ViewportController } from './viewport.js'
 import { SelectionManager } from './selection.js'
 import { EditController } from './edit.js'
@@ -16,8 +17,12 @@ import { KeyboardController } from './keyboard.js'
 import { DragDropController } from './dnd.js'
 import { initializeToolbar } from './toolbar.js'
 import { initializeSidepanel } from './sidepanel.js'
+import { initializeStyleTools } from './styletools.js'
 import { initializeContextMenu } from './contextmenu.js'
+import { initializeKeyboardFocus } from './keyboardfocus.js'
+import { installImeGuard } from '../ime.js'
 import { initializeOutline } from './outline.js'
+import { initializeNodeBar } from './nodebar.js'
 
 // === PHASE-B INIT (DELTA import) ===
 import { initializeDelta } from './attachments.js'
@@ -26,7 +31,6 @@ import { initializeGamma } from './viewmode.js'
 // === PHASE-FINAL C1/C2 INIT imports ===
 import {
   applyDefaultThemeToDocument,
-  applyScopedSpacing,
   getTheme,
   measureNodeWithWidth
 } from './themes.js'
@@ -34,10 +38,14 @@ import { initPresentation } from './presentation.js'
 import { initFocus } from './focus.js'
 import { initHistory } from './history.js'
 import { initFormula } from './formula.js'
+import { showImportReport } from './importreport.js'
+import { separateMaps, spreadFlagKey } from './spread-maps.js'
 import { initSplitscreen } from './splitscreen.js'
 import { initMobileChrome } from './mobilechrome.js'
+import { createKeyboardDropDetector } from './keyboard-rise.js'
 // === C1 MOBILE TOUCH INIT import ===
 import { initTouchGestures } from './touch.js'
+import { closeTopPanel } from './panels.js'
 
 const elements = {
   canvas: document.querySelector('#canvas'),
@@ -89,18 +97,34 @@ let showBlockedBanner = showConflictBanner
 // 預覽保護窗：此時間之前 saveNow 不寫入，避免滑桿/色票拖曳中的暫態被 Ctrl+S 或殘留計時器落盤
 let previewUntil = 0
 let syncReloadTimer = null
+// 離開前要收下的輸入（見 settleInputs）
+const settlers = new Set()
 
 const baseMeasureFn = createMeasureFn(elements.measureLayer, doc)
 // === PHASE-FINAL C1 node width hook ===
-const measureFn = (node, depth) => measureNodeWithWidth(node, baseMeasureFn(node, depth), depth, getTheme(doc.themeId))
+const measureFn = (node, depth) => withImageSize(node, measureNodeWithWidth(node, baseMeasureFn(node, depth), depth, getTheme(doc.themeId)))
+// 平移縮放時讓文字工具列跟著重新擺；編輯控制器建好之後才接上。
+let repositionTextToolbar = () => {}
+let nodeBar = null
 const viewport = new ViewportController({
   canvas: elements.canvas,
   world: elements.world,
-  zoomDisplay: elements.zoomDisplay
+  zoomDisplay: elements.zoomDisplay,
+  onChange: () => {
+    repositionTextToolbar()
+    nodeBar?.place()
+  },
+  getInsets: fitInsets
 })
 
 const manager = new CommandManager({
   limit: 100,
+  // 打字中按收合、復原、演示面板……：先收字、再做事
+  beforeChange: () => {
+    if (edit.session && !edit.session.finishing) edit.commit()
+    // 關聯線、概要的小輸入框：離開焦點就會收下
+    if (document.activeElement?.matches?.('.feature-inline-editor')) document.activeElement.blur()
+  },
   onChange: event => {
     renderAll()
     // 預覽（滑桿／色票拖曳中的暫時值）只重繪不入庫，等 commit 成正式 command 才存檔
@@ -130,7 +154,10 @@ const edit = new EditController({
   nodesLayer: elements.nodesLayer,
   onCommit: (id, text) => manager.execute(updateText(doc, id, text)),
   // 編輯中每次輸入都排一次快照存檔（有 max-wait，連續輸入不會被無限延後）
-  onLiveChange: () => scheduleLiveSave(),
+  onLiveChange: () => {
+    scheduleLiveSave()
+    edit.positionToolbar?.()
+  },
   // 編輯結束（含 Esc 取消、沒改字的 Enter）後重新預備：這兩條路徑沒有 render，不會經過 selectionchange
   onSessionEnd: () => syncArmedInput()
 })
@@ -172,6 +199,102 @@ function finishEditingFromBlankClick() {
   }
 }
 window.addEventListener('mindflow:selectionchange', syncArmedInput)
+
+// 新增、方向鍵、復原等選到畫面外的節點時把畫布帶過去。用滑鼠點的節點本來就看得到，點一下不能讓畫布跳動。
+let revealedId = null
+let pointerOnNode = false
+// 掛在 window capture 且早於 touch.js：觸控引擎會在那一層攔下事件，畫布裡的監聽收不到手指的按壓。
+window.addEventListener('pointerdown', event => { if (elements.nodesLayer.contains(event.target)) pointerOnNode = true }, true)
+window.addEventListener('pointerup', () => window.setTimeout(() => { pointerOnNode = false }, 0), true)
+window.addEventListener('pointercancel', () => { pointerOnNode = false }, true)
+window.addEventListener('mindflow:selectionchange', event => {
+  const { ids = [], primaryId = null } = event.detail || {}
+  const changed = primaryId !== revealedId
+  revealedId = primaryId
+  if (!changed || pointerOnNode || ids.length !== 1 || document.body.classList.contains('is-presentation-mode')) return
+  viewport.reveal(positions.get(primaryId), revealMargin())
+})
+// 手機軟鍵盤彈出、畫面變矮後，正在打字的節點要留在看得到的地方；鍵盤收起時不動。
+const visibleHeight = () => window.visualViewport?.height ?? window.innerHeight
+const isTyping = () => edit.isEditing || Boolean(document.activeElement?.matches?.('input, textarea, [contenteditable="true"]'))
+const keyboardRose = createKeyboardDropDetector(visibleHeight(), isTyping)
+function keepEditingVisible() {
+  if (!keyboardRose(visibleHeight()) || !edit.isEditing || !document.body.classList.contains('is-mobile-chrome')) return
+  requestAnimationFrame(() => {
+    if (!edit.isEditing) return
+    const canvas = elements.canvas.getBoundingClientRect()
+    const toolbarTop = document.querySelector('#text-toolbar:not([hidden])')?.getBoundingClientRect().top ?? Infinity
+    const visible = window.visualViewport
+    const bottom = Math.min(canvas.bottom, visible ? visible.offsetTop + visible.height : window.innerHeight, toolbarTop)
+    viewport.reveal(positions.get(edit.session.id), { ...revealMargin(), bottom: canvas.bottom - bottom + 12 })
+  })
+}
+window.visualViewport?.addEventListener('resize', keepEditingVisible)
+window.addEventListener('resize', keepEditingVisible)
+// 打字期間高度變過、打完卻不再變：離開輸入框時補看一次，下次才認得出鍵盤彈出
+document.addEventListener('focusout', keepEditingVisible)
+// 貼上多個節點是多選，上面那條不會平移：把新貼的整塊帶進畫面
+window.addEventListener('mindflow:pasted', event => {
+  const rects = (event.detail?.ids || []).map(id => positions.get(id)).filter(Boolean)
+  if (rects.length === 0) return
+  const x = Math.min(...rects.map(rect => rect.x))
+  const y = Math.min(...rects.map(rect => rect.y))
+  const w = Math.max(...rects.map(rect => rect.x + rect.w)) - x
+  const h = Math.max(...rects.map(rect => rect.y + rect.h)) - y
+  viewport.reveal({ x, y, w, h }, revealMargin())
+})
+// 「適應」與開檔要避開的範圍。側欄用版面位置算：剛打開、還在滑進來也算得準。
+function fitInsets() {
+  if (document.body.classList.contains('is-mobile-chrome')) return null
+  const insets = { top: 72, right: 24, bottom: 64, left: 24 }
+  const panel = document.querySelector('#sidepanel:not(.is-collapsed)')
+  if (panel?.offsetWidth && panel.offsetWidth < elements.canvas.clientWidth / 2) {
+    insets.right = elements.canvas.clientWidth - (panel.offsetLeft - elements.canvas.offsetLeft) + 16
+  }
+  return insets
+}
+// 頂列、縮放列、開著的側欄都蓋在畫布上，要算成看不到。
+function revealMargin() {
+  const margin = { top: 72, right: 24, bottom: 64, left: 24 }
+  const panel = document.querySelector('#sidepanel:not(.is-collapsed)')?.getBoundingClientRect()
+  const canvas = elements.canvas.getBoundingClientRect()
+  if (panel?.width && panel.width < canvas.width / 2) margin.right = Math.max(margin.right, canvas.right - panel.left + 16)
+  if (document.body.classList.contains('is-mobile-chrome')) {
+    // 手機：鍵盤、底列、打字列、從下面拉起的樣式面板都算看不到
+    const visible = window.visualViewport
+    let bottom = Math.min(canvas.bottom, visible ? visible.offsetTop + visible.height : window.innerHeight)
+    for (const cover of document.querySelectorAll('.mobile-bottom-toolbar, .mobile-node-toolbar, #text-toolbar:not([hidden]), #sidepanel:not(.is-collapsed)')) {
+      // 面板還在滑上來的途中，用版面位置算，不用畫面上當下的位置
+      const box = cover.id === 'sidepanel' ? { top: cover.offsetTop, height: cover.offsetHeight } : cover.getBoundingClientRect()
+      if (box.height && box.top > canvas.top + canvas.height * 0.3 && getComputedStyle(cover).visibility !== 'hidden') bottom = Math.min(bottom, box.top)
+    }
+    const header = document.querySelector('#editor-toolbar')?.getBoundingClientRect()
+    margin.top = Math.max(8, (header?.bottom ?? canvas.top) - canvas.top + 8)
+    margin.bottom = canvas.bottom - bottom + 12
+  }
+  return margin
+}
+// 手機：轉向、鍵盤彈出收起之後，選到的（或正在打字的）節點要還看得到。
+function revealSelected() {
+  if (!document.body.classList.contains('is-mobile-chrome') || document.body.classList.contains('is-presentation-mode') || elements.canvas.hidden) return
+  viewport.reveal(positions.get(edit.session?.id ?? selection.primaryId), revealMargin())
+}
+let canvasSize = { width: elements.canvas.clientWidth, height: elements.canvas.clientHeight }
+let revealTimer = 0
+function onScreenChange() {
+  if (!document.body.classList.contains('is-mobile-chrome')) return
+  const { clientWidth: width, clientHeight: height } = elements.canvas
+  // 轉向：原本在畫面中央的地方留在中央，不然整張圖會跑出去
+  if (width && canvasSize.width && width !== canvasSize.width) {
+    const { panX, panY } = viewport.getState()
+    viewport.setPan(panX + (width - canvasSize.width) / 2, panY + (height - canvasSize.height) / 2)
+  }
+  if (width) canvasSize = { width, height }
+  window.clearTimeout(revealTimer)
+  revealTimer = window.setTimeout(revealSelected, 120)
+}
+window.addEventListener('resize', onScreenChange)
+window.visualViewport?.addEventListener('resize', onScreenChange)
 elements.canvas.addEventListener('pointerdown', () => { pointerHeldInCanvas = true; edit.disarm() }, true)
 window.addEventListener('pointerup', () => {
   if (!pointerHeldInCanvas) return
@@ -193,11 +316,16 @@ const keyboard = new KeyboardController({
   getPositions: () => positions
 })
 keyboard.bind()
+repositionTextToolbar = () => edit.positionToolbar?.()
+installImeGuard(window)
+initializeKeyboardFocus({ canvas: elements.canvas })
 
 const sidepanel = initializeSidepanel()
 toolbar = initializeToolbar({
   doc,
   manager,
+  getPositions: () => positions,
+  prepareExport,
   onTitleChange: title => {
     if (!manager.execute(updateDocumentTitle(doc, title))) toolbar.update()
     document.title = `${doc.title} — ${strings.productName}`
@@ -218,10 +346,7 @@ new DragDropController({
   doc,
   viewport,
   selection,
-  manager,
-  onMove: (id, parentId, index, side) => {
-    if (manager.execute(moveNode(doc, id, parentId, index, side))) selection.set([id])
-  }
+  manager
 })
 
 initializeContextMenu()
@@ -237,10 +362,15 @@ const featureContext = {
   sidepanel,
   elements,
   getPositions: () => positions,
-  renderAll
+  renderAll,
+  revealSelected,
+  flushLocal,
+  settleInputs,
+  settlers
 }
 initializeDelta(featureContext)
 initializeGamma(featureContext)
+initializeStyleTools(featureContext)
 
 // === PHASE-FINAL INIT (C1 owns marker; C2 modules pre-mounted) ===
 initPresentation(featureContext)
@@ -250,9 +380,23 @@ initFormula(featureContext)
 initSplitscreen(featureContext)
 initMobileChrome(featureContext) // === C2 MOBILE CHROME INIT ===
 initTouchGestures(featureContext) // === C1 MOBILE TOUCH INIT ===
+nodeBar = initializeNodeBar(featureContext)
 
 bindZoomControls()
+// 剛匯入的別家檔：獨立圖照真正量到的大小推開一次
+if (localStorage.getItem(spreadFlagKey(doc.id))) {
+  localStorage.removeItem(spreadFlagKey(doc.id))
+  if (separateMaps(doc, measureFn)) {
+    // 這裡自動存檔的那套狀態還沒備好，直接存
+    try {
+      lastSavedUpdatedAt = saveDocument(doc, { expectedUpdatedAt: lastSavedUpdatedAt }) || lastSavedUpdatedAt
+    } catch (error) {
+      console.error('MindFlow 推開獨立圖後存檔失敗', error)
+    }
+  }
+}
 renderAll()
+showImportReport(doc.id)
 selection.set([doc.root.id])
 requestAnimationFrame(() => viewport.fit(positions))
 
@@ -260,8 +404,6 @@ function renderAll() {
   // 重繪會整層替換節點 DOM；進行中的文字編輯先 commit，避免 session 抓著 detached 元素且輸入遺失
   if (edit?.session && !edit.session.finishing) edit.commit()
   positions = layout(doc, measureFn)
-  // === PHASE-FINAL C1 scoped spacing hook ===
-  applyScopedSpacing(doc.root, positions)
   render(doc, positions, {
     svgLayer: elements.svgLayer,
     nodesLayer: elements.nodesLayer,
@@ -269,6 +411,35 @@ function renderAll() {
   })
   selection?.prune()
   toolbar?.update()
+}
+
+// 匯出前把畫布排成「回到心智圖會看到的樣子」：大綱模式畫布是藏著的（量不到尺寸）、
+// 演示模式會淡化節點、剛改完可能還沒重畫。回傳的 restore 把畫面放回原狀。
+function prepareExport() {
+  settleInputs()
+  const canvas = elements.canvas
+  const { hidden } = canvas
+  const presenting = document.body.classList.contains('is-presentation-mode')
+  if (presenting) document.body.classList.remove('is-presentation-mode')
+  if (hidden) {
+    canvas.hidden = false
+    canvas.style.opacity = '0'
+    canvas.style.pointerEvents = 'none'
+  }
+  // 大圖重排要幾百毫秒，畫面已經是最新的就不重做
+  if (hidden || visibleNodeIds(doc.root).some(id => !positions.has(id))) renderAll()
+  return {
+    positions,
+    // 只還原自己改過、而且現在沒被別人改掉的東西（使用者可能已經切了模式）
+    restore: () => {
+      const showing = selector => { const element = document.querySelector(selector); return Boolean(element && !element.hidden) }
+      if (presenting && showing('.presentation-ui')) document.body.classList.add('is-presentation-mode')
+      if (!hidden) return
+      if (canvas.style.opacity === '0') canvas.style.opacity = ''
+      if (canvas.style.pointerEvents === 'none') canvas.style.pointerEvents = ''
+      if (showing('.outline-pane')) canvas.hidden = true
+    }
+  }
 }
 
 function scheduleSave() {
@@ -321,10 +492,27 @@ function applyLiveEditToDoc() {
   }
 }
 
+// 離開、關視窗、進背景之前：每一種打到一半的輸入都先收進文件。
+// 節點、大綱、關聯線、概要、檔名離開焦點就會收下；備註不會，另外登記（ctx.settlers）。
+function settleInputs() {
+  if (edit?.session && !edit.session.finishing) edit.commit()
+  const active = document.activeElement
+  if (active?.closest?.('[data-outline-text], .feature-inline-editor, #document-title')) active.blur()
+  for (const settle of settlers) {
+    try { settle() } catch (error) { console.error('MindFlow：打到一半的字沒有收下', error) }
+  }
+}
+
+/** 給版本還原、看大圖：先收下、存好，回報有沒有存成功。 */
+async function flushLocal() {
+  saveNow(true)
+  return { ok: !saveBlocked && !dirty }
+}
+
 function saveNow(force = false) {
   // 關窗／強制存檔才 commit（結束編輯無妨）；週期性存檔改用快照，
   // 否則 commit 會 cleanup contenteditable，把正在輸入的使用者踢出編輯狀態。
-  if (force && edit?.session && !edit.session.finishing) edit.commit()
+  if (force) settleInputs()
   window.clearTimeout(saveTimer)
   saveTimer = null
   cancelLiveSave()
@@ -522,6 +710,7 @@ initializeMobileApp({
   canLeave: () => !saveBlocked && !dirty,
   getSyncApi: getMobileSyncApi,
   onBack() {
+    if (closeTopPanel()) return true
     if (!edit.isEditing) return false
     edit.commit()
     return true

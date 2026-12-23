@@ -8,22 +8,31 @@ import {
   createNode,
   findNode,
   findNodeContext,
+  getFloatingMeta,
+  indexNodes,
   getTopLevelIds,
   isDescendant,
   structuredCloneSafe
 } from './model.js'
+import { getSummaryNodes, renderedPositions, shownSide } from './summary-geometry.js'
 import { strings } from '../strings.js'
 
 export class CommandManager {
-  constructor({ limit = 100, onChange = () => {} } = {}) {
+  // beforeChange：任何改文件的動作開始之前（例：打到一半的字要先收下，復原順序才對）
+  constructor({ limit = 100, onChange = () => {}, beforeChange = () => {} } = {}) {
     this.limit = limit
+    this.beforeChange = beforeChange
     this.onChange = onChange
     this.undoStack = []
     this.redoStack = []
+    // 只能看的時候（演示）回 true：所有修改、復原、重做一律不做，不必每顆鍵、每個面板各擋一次
+    this.isLocked = () => false
   }
 
   execute(command) {
     assertCommand(command)
+    if (this.isLocked()) return false
+    this.beforeChange()
     const changed = command.do()
     if (changed === false) return false
     this.undoStack.push(command)
@@ -40,6 +49,8 @@ export class CommandManager {
   }
 
   undo() {
+    if (this.isLocked()) return false
+    this.beforeChange()
     const command = this.undoStack.pop()
     if (!command) return false
     command.undo()
@@ -49,6 +60,8 @@ export class CommandManager {
   }
 
   redo() {
+    if (this.isLocked()) return false
+    this.beforeChange()
     const command = this.redoStack.pop()
     if (!command) return false
     const changed = command.do()
@@ -68,6 +81,7 @@ export class CommandManager {
   }
 
   preview() {
+    this.beforeChange()
     this.onChange({ type: 'preview', command: null })
   }
 
@@ -181,11 +195,16 @@ function createSiblingCommand(doc, nodeId, before, options) {
       if (!delegate) {
         const context = findNodeContext(doc.root, nodeId)
         if (!context?.parent) return false
+        // 獨立心智圖的中心沒有同級：加在它自己這張圖裡
+        if (context.parent === doc.root && getFloatingMeta(context.node)) {
+          delegate = addChild(doc, nodeId, undefined, { ...options, node })
+          return delegate.do()
+        }
         // 首次執行才讀取 index，確保 command 建立後即使樹有變化仍緊鄰目標節點。
         delegate = addChild(doc, context.parent.id, context.index + (before ? 0 : 1), {
           ...options,
           node,
-          side: context.parent === doc.root ? context.node.side : null
+          side: context.parent === doc.root ? shownSide(doc, context.node) : null
         })
       }
       return delegate.do()
@@ -225,7 +244,8 @@ export function insertSubtrees(doc, parentId, nodes, index) {
 }
 
 export function deleteNodes(doc, ids) {
-  const selectedIds = getTopLevelIds(doc.root, ids).filter(id => id !== doc.root.id)
+  // 中心主題刪不掉，但全選時不能讓它「蓋住」其他節點：先排除再取頂層
+  const selectedIds = getTopLevelIds(doc.root, ids.filter(id => id !== doc.root.id))
   const parentIds = Array.from(new Set(selectedIds
     .map(id => findNodeContext(doc.root, id)?.parent?.id)
     .filter(Boolean)))
@@ -318,8 +338,61 @@ export function updateText(doc, id, text) {
   )
 }
 
-export function moveNode(doc, id, newParentId, index, side = null) {
+/**
+ * 節點換上級時讓概要跟著走；先在搬之前呼叫，搬完呼叫回傳值的 follow()，復原呼叫 restore()。
+ * 兩端一起搬走＝概要換到新上級；只搬走一端（或中間）＝縮到留下來的那幾個。
+ */
+export function trackSummaries(doc, ids) {
+  const parents = new Set(ids.map(id => findNodeContext(doc.root, id)?.parent?.id).filter(Boolean))
+  const affected = (doc.summaries || []).filter(summary => parents.has(summary.parentId))
+  const positions = renderedPositions(doc)
+  const tracked = affected
+    .map(summary => ({
+      summary,
+      previous: structuredCloneSafe(summary),
+      covered: getSummaryNodes(summary, findNode(doc.root, summary.parentId), doc.layout, positions).map(node => node.id)
+    }))
+    .filter(record => record.covered.length > 0)
+
+  return {
+    follow() {
+      for (const { summary, covered } of tracked) {
+        const parent = findNode(doc.root, summary.parentId)
+        const stayed = covered.filter(id => parent.children.some(node => node.id === id))
+        const left = new Set(covered.filter(id => !stayed.includes(id)))
+        // 舊檔用第幾個記範圍：同層少了人序號就會錯位，改記節點。
+        let range = [stayed[0], stayed.at(-1)]
+        if (left.has(covered[0]) && left.has(covered.at(-1))) {
+          const next = findNodeContext(doc.root, covered[0]).parent
+          const moved = next.children.filter(node => left.has(node.id))
+          summary.parentId = next.id
+          range = [moved[0].id, moved.at(-1).id]
+        } else if (left.size === 0 && summary.startNodeId) continue
+        else if (left.size === 0) range = [covered[0], covered.at(-1)]
+        else if (!left.has(covered[0]) && !left.has(covered.at(-1)) && summary.startNodeId) continue
+        summary.startNodeId = range[0]
+        summary.endNodeId = range[1]
+        delete summary.startIndex
+        delete summary.endIndex
+      }
+    },
+    restore() {
+      for (const { summary, previous } of tracked) {
+        const index = doc.summaries.findIndex(item => item.id === summary.id)
+        if (index >= 0) doc.summaries[index] = summary
+        for (const key of Object.keys(summary)) delete summary[key]
+        Object.assign(summary, structuredCloneSafe(previous))
+      }
+    }
+  }
+}
+
+export const hasIndexSummaries = (doc, parentId) => (doc.summaries || []).some(item => item.parentId === parentId && !item.startNodeId)
+
+// followSummaries: false＝整批搬移，概要由呼叫端對整批一次處理。
+export function moveNode(doc, id, newParentId, index, side = null, { followSummaries = true } = {}) {
   let original = null
+  let summaries = null
 
   return makeCommand(
     strings.commands.moveNode,
@@ -344,6 +417,7 @@ export function moveNode(doc, id, newParentId, index, side = null) {
         && (newParent !== doc.root || side === null || node.side === side)
       if (samePlace) return false
 
+      summaries = followSummaries && (context.parent !== newParent || hasIndexSummaries(doc, newParentId)) ? trackSummaries(doc, [id]) : null
       context.parent.children.splice(context.index, 1)
       if (newParent === doc.root && doc.layout === 'mindmap-both') {
         node.side = side === 'left' || side === 'right'
@@ -357,6 +431,7 @@ export function moveNode(doc, id, newParentId, index, side = null) {
       if (newParent !== doc.root && Array.isArray(node.icons)) {
         node.icons = node.icons.filter(icon => !String(icon).startsWith(FLOATING_PREFIX))
       }
+      summaries?.follow()
       return true
     },
     () => {
@@ -368,6 +443,7 @@ export function moveNode(doc, id, newParentId, index, side = null) {
       current.node.side = original.side
       if (original.icons !== undefined) current.node.icons = Array.isArray(original.icons) ? [...original.icons] : original.icons
       oldParent.children.splice(clampIndex(original.index, oldParent.children.length), 0, current.node)
+      summaries?.restore()
     },
     { affectedIds: [id, newParentId] }
   )
@@ -406,7 +482,8 @@ export function setStyle(doc, ids, patch) {
   return makeCommand(
     strings.commands.setStyle,
     () => {
-      const nodes = ids.map(id => findNode(doc.root, id)).filter(Boolean)
+      const index = indexNodes(doc.root)
+      const nodes = ids.map(id => index.get(id)?.node).filter(Boolean)
       if (nodes.length === 0 || Object.keys(allowedPatch).length === 0) return false
       const changedNodes = nodes.filter(node => Object.entries(allowedPatch).some(([key, value]) => !sameValue(node.style[key], value)))
       if (changedNodes.length === 0) return false
@@ -415,8 +492,9 @@ export function setStyle(doc, ids, patch) {
       return true
     },
     () => {
+      const index = indexNodes(doc.root)
       for (const record of previous || []) {
-        const node = findNode(doc.root, record.id)
+        const node = index.get(record.id)?.node
         if (node) node.style = structuredCloneSafe(record.style)
       }
     },

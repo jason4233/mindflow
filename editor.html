@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="css/base.css">
   <link rel="stylesheet" href="css/editor.css">
   <link rel="stylesheet" href="css/node.css">
+  <link rel="stylesheet" href="css/phasec.css" data-phasec-styles="true">
 </head>
 <body class="editor-page">
   <header class="editor-toolbar" id="editor-toolbar">
@@ -31,8 +32,10 @@
       <button id="insert-button" class="icon-button" type="button" title="插入">⊕</button>
       <button id="summary-button" class="icon-button" type="button" title="概括">}</button>
       <button id="relation-button" class="icon-button" type="button" title="關聯線">⌁</button>
+      <button id="style-panel-button" class="icon-button style-panel-button" type="button" title="樣式面板" aria-pressed="false">樣式</button>
       <button id="theme-button" class="icon-button" type="button" title="主題">✦</button>
       <button id="presentation-button" class="icon-button" type="button" title="演示模式">▷</button>
+      <button id="presentation-menu-button" class="icon-button presentation-menu-button" type="button" title="演示選項" aria-label="演示選項">▾</button>
       <button id="ai-button" class="icon-button" type="button" title="AI（即將推出）">AI</button>
     </div>
 
@@ -64,7 +67,7 @@
           <option value='cursive'>手寫字體</option>
         </select>
         <select id="text-font-size" aria-label="字級">
-          <option>12</option><option selected>14</option><option>16</option><option>18</option><option>24</option><option>36</option>
+          <option>12</option><option>13</option><option selected>14</option><option>16</option><option>18</option><option>20</option><option>22</option><option>24</option><option>26</option><option>28</option><option>32</option><option>36</option><option>40</option><option>44</option><option>48</option>
         </select>
         <span class="text-toolbar__divider"></span>
         <button type="button" data-text-command="bold" aria-label="粗體"><strong>B</strong></button>
@@ -92,7 +95,7 @@
       </div>
     </section>
 
-    <aside id="sidepanel" class="sidepanel" aria-label="樣式面板">
+    <aside id="sidepanel" class="sidepanel is-collapsed" aria-label="樣式面板">
       <div class="sidepanel-header">
         <nav class="sidepanel-tabs" aria-label="面板分頁">
           <button type="button" data-panel-tab="style" class="is-active">樣式</button>

@@ -333,6 +333,10 @@ test('每條快捷鍵優先以實體 code 比對，IME Process 與數字鍵盤�
     Tab: ['Tab'],
     Enter: ['Enter'],
     Delete: ['Delete'],
+    Insert: ['Insert'],
+    Backspace: ['Backspace'],
+    '=': ['Equal', 'NumpadAdd'],
+    '-': ['Minus', 'NumpadSubtract'],
     ArrowUp: ['ArrowUp'],
     ArrowDown: ['ArrowDown'],
     ArrowLeft: ['ArrowLeft'],
@@ -572,7 +576,8 @@ test('演示步驟逐圖分組：獨立心智圖不把主圖 root 一起納入',
 
   const steps = buildPresentationSteps(doc.root)
   const mainRootStep = steps[0]
-  assert.deepEqual(mainRootStep.ids, [doc.root.id])
+  // B160：第一頁是主圖總覽（含第一層分支），仍然不得含獨立心智圖
+  assert.deepEqual(mainRootStep.ids, [doc.root.id, ...doc.root.children.filter(child => child !== independent).map(child => child.id)])
   const independentSteps = steps.filter(step => step.branchId === independent.id || step.branchId === child.id)
   assert.equal(independentSteps.length, 2, '獨立圖要有自己的 root step 與分支 step')
   for (const step of independentSteps) {

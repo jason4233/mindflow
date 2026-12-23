@@ -135,7 +135,8 @@
 .canvas {
   position: absolute;
   inset: 0;
-  overflow: hidden;
+  /* clip（不是 hidden）：focus()／輸入游標也不能把畫布原生捲動，否則縮放列、小地圖會被捲走。 */
+  overflow: clip;
   background: var(--color-canvas, #f4f7fb);
   cursor: url("data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20width%3D%2232%22%20height%3D%2232%22%20viewBox%3D%220%200%2032%2032%22%3E%3Cpath%20fill%3D%22%23fff%22%20stroke%3D%22%23000%22%20stroke-width%3D%221.5%22%20stroke-linecap%3D%22round%22%20stroke-linejoin%3D%22round%22%20vector-effect%3D%22non-scaling-stroke%22%20transform%3D%22translate%282.88%201.08%29%20scale%28.82%29%22%20d%3D%22M10.6%2028.5C8%2026.7%206.3%2024.1%205.9%2021.2l-.6-4.1c-.2-1.3.7-2.5%202-2.7%201.1-.2%202.1.5%202.4%201.6l.4%201.8V8.2c0-1.3%201-2.3%202.3-2.3s2.3%201%202.3%202.3v6.7-9.1c0-1.3%201-2.3%202.3-2.3s2.3%201%202.3%202.3v9.1-7.6c0-1.3%201-2.3%202.3-2.3s2.3%201%202.3%202.3v8.5-5.8c0-1.3%201-2.3%202.3-2.3s2.3%201%202.3%202.3v9.2c0%204.2-2.3%207.5-5.6%209.3Z%22%2F%3E%3C%2Fsvg%3E") 16 14, grab;
   touch-action: none;
@@ -169,6 +170,12 @@
   height: 0;
   transform-origin: 0 0;
   will-change: transform;
+}
+
+.world.is-revealing { transition: transform 160ms ease-out; }
+
+@media (prefers-reduced-motion: reduce) {
+  .world.is-revealing { transition: none; }
 }
 
 .mind-node__text {
@@ -343,7 +350,7 @@
   scrollbar-color: #c9d0da transparent;
 }
 
-body.is-c1-focus-mode > :not(#editor-shell):not(.focus-exit-button):not(script),
+body.is-c1-focus-mode > :not(#editor-shell):not(.focus-exit-button):not(script):not(dialog),
 body.is-c1-focus-mode #editor-shell > :not(#canvas),
 body.is-c1-focus-mode .zoom-controls,
 body.is-c1-focus-mode .text-toolbar {
@@ -747,6 +754,8 @@ body.is-c1-focus-mode .canvas {
 }
 
 .text-toolbar[hidden] { display: none; }
+/* 桌面窄視窗放不下一列時換行，不讓工具列超出畫面（手機版另有自己的橫向捲動）。 */
+body:not(.is-mobile-chrome) .text-toolbar { flex-wrap: wrap; height: auto; }
 
 .text-toolbar select {
   width: 92px;
@@ -1028,3 +1037,24 @@ body.is-c1-focus-mode .canvas {
   .text-toolbar,
   .zoom-controls { border-color: #4b5563; }
 }
+
+/* 選取節點的浮動列與色票 */
+.node-toolbar--colors { z-index: 51; flex-direction: column; align-items: stretch; gap: 6px; width: 262px; padding: 10px; }
+.node-toolbar__color-mark { border-bottom: 3px solid var(--editor-orange); }
+.node-toolbar__swatches { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
+.node-toolbar__swatches .color-swatch { width: 100%; height: 21px; border: 1px solid rgb(0 0 0 / 12%); border-radius: 4px; background: var(--swatch); }
+.node-toolbar--colors .color-popover__caption { margin-top: 0; }
+.node-toolbar__footer { display: flex; gap: 6px; }
+.node-toolbar__footer button { width: auto; padding: 0 10px; }
+.node-toolbar__more { position: relative; flex: 1; display: grid; place-items: center; overflow: hidden; border-radius: 6px; font-size: 12px; cursor: pointer; background: #f1f5f9; }
+.node-toolbar__more input { position: absolute; inset: 0; opacity: 0; cursor: pointer; }
+
+.export-options [data-export-pdf-row] { grid-column: 1 / -1; white-space: nowrap; }
+.export-options [data-export-pdf-row][hidden] { display: none; }
+
+.import-report { position: fixed; left: 16px; bottom: 76px; z-index: 1300; display: flex; align-items: flex-start; gap: 8px; max-width: min(520px, calc(100vw - 32px)); padding: 10px 12px; border: 1px solid #f2b487; border-radius: 10px; background: #fff7ed; color: #7c3b11; font-size: 13px; }
+.import-report div { min-width: 0; overflow-wrap: anywhere; }
+.import-report p { margin: 0 0 4px; }
+.import-report summary { cursor: pointer; }
+.import-report ul { max-height: 40vh; overflow: auto; margin: 8px 0 0; padding-left: 18px; }
+.import-report button { border: 0; background: none; color: inherit; font-size: 18px; cursor: pointer; }

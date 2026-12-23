@@ -1,7 +1,8 @@
 /**
  * 節點單選、多選、空白框選與方向鍵視覺導覽。
  */
-import { visibleNodeIds } from './model.js'
+import { visibleNodeIds, walkNodes } from './model.js'
+import { createEdgeScroll } from './edge-scroll.js'
 
 const FRAME_DRAG_THRESHOLD = 4
 // 觸控點按的位移容忍與 touch.js 的 DEFAULT_TAP_DISTANCE 一致：手指點按天生會抖幾個像素
@@ -201,6 +202,14 @@ export class SelectionManager {
     const baseSelection = event.button === 0 && (event.ctrlKey || event.metaKey) ? new Set(this.ids) : new Set()
     this.frame = { start, current: start, baseSelection, pointerId: event.pointerId, exceeded: false }
     this.updateFrameVisual()
+    const edgeScroll = this.viewport && createEdgeScroll({ canvas: this.canvas, viewport: this.viewport })
+    // 畫布自己捲的時候，起點跟著畫布走
+    const scrolled = (dx, dy) => {
+      if (!this.frame) return
+      this.frame.start = { x: this.frame.start.x + dx, y: this.frame.start.y + dy }
+      this.updateFrameVisual()
+      this.selectInsideFrame(canvasRect)
+    }
 
     const move = moveEvent => {
       if (!this.frame || moveEvent.pointerId !== this.frame.pointerId) return
@@ -216,6 +225,7 @@ export class SelectionManager {
       }
       if (event.button === 2 && !this.frame.exceeded) return
       this.selectInsideFrame(canvasRect)
+      if (this.frame.exceeded) edgeScroll?.update(moveEvent.clientX, moveEvent.clientY, moveEvent.pointerType, scrolled)
     }
     const end = endEvent => {
       if (!this.frame || endEvent.pointerId !== this.frame.pointerId) return
@@ -225,6 +235,7 @@ export class SelectionManager {
       // 右鍵短按（沒拖）→ 不套用、讓 contextmenu 照常開；pointercancel → 不套用也不留抑制旗標
       if (isDrag && !cancelled) this.selectInsideFrame(canvasRect)
       if (cancelled) clearContextMenuSuppression()
+      edgeScroll?.stop()
       this.frame = null
       this.selectionRectangle.hidden = true
       window.removeEventListener('pointermove', move)
@@ -317,7 +328,12 @@ export class SelectionManager {
   }
 
   selectAll() {
-    this.set(visibleNodeIds(this.getDoc().root))
+    const { root } = this.getDoc()
+    if (!root.collapsed) return this.set(visibleNodeIds(root))
+    // 中心收合時「全部」要包含底下看不到的，否則全選刪除沒有作用
+    const ids = []
+    walkNodes(root, node => ids.push(node.id))
+    this.set(ids, root.id)
   }
 
   prune() {

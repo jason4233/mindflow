@@ -5,10 +5,14 @@ import { registerAction, runAction } from './actions.js'
 import { deleteNodes } from './commands.js'
 import { buildMapContext, createId, findNode, findNodeContext, structuredCloneSafe } from './model.js'
 import { registerOverlay } from './render.js'
+import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 import { getSummaryNodes } from './summary.js'
+import { renderedPositions } from './summary-geometry.js'
+import { RELATION_DEFAULT_STYLE as DEFAULT_STYLE, cubicPoint, normalizePoint, relationArrow, relationDash, relationGeometry } from './relation-geometry.js'
+
+export { relationGeometry }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
-const DEFAULT_STYLE = Object.freeze({ color: '#f17e2e', width: 2, lineStyle: 'dashed' })
 
 export function createRelationCommand(doc, fromId, toId, overrides = {}) {
   const relation = {
@@ -21,6 +25,7 @@ export function createRelationCommand(doc, fromId, toId, overrides = {}) {
     cp2: normalizePoint(overrides.cp2, { x: 0, y: 48 }),
     style: normalizeRelationStyle(overrides.style)
   }
+  if (overrides.outer) relation.outer = overrides.outer
   return collectionInsertCommand(doc, 'relations', relation, '新增關聯線', item => {
     if (!findNode(doc.root, item.fromId) || !findNode(doc.root, item.toId)) return false
     if (item.fromId === item.toId) return false
@@ -86,7 +91,8 @@ export function withOverlayCleanupCommand(doc, ids, treeCommand) {
       if (deletedIds.size === 0) return false
       if (!removedRelations) {
         removedRelations = collectRemoved(doc.relations, relation => deletedIds.has(relation.fromId) || deletedIds.has(relation.toId))
-        removedSummaries = collectRemoved(doc.summaries, summary => summaryTouchesDeletedNode(doc, summary, deletedIds))
+        const positions = renderedPositions(doc)
+        removedSummaries = collectRemoved(doc.summaries, summary => summaryTouchesDeletedNode(doc, summary, deletedIds, positions))
       }
       if (treeCommand.do() === false) return false
       removeCaptured(doc.relations, removedRelations)
@@ -101,29 +107,36 @@ export function withOverlayCleanupCommand(doc, ids, treeCommand) {
   }
 }
 
-export function relationGeometry(positions, relation) {
-  const from = positions.get(relation.fromId)
-  const to = positions.get(relation.toId)
-  if (!from || !to) return null
-  const goesRight = centerX(to) >= centerX(from)
-  const start = { x: goesRight ? from.x + from.w : from.x, y: from.y + from.h / 2 }
-  const end = { x: goesRight ? to.x : to.x + to.w, y: to.y + to.h / 2 }
-  const baseCp1 = { x: start.x + (end.x - start.x) * 0.34, y: start.y + (end.y - start.y) * 0.22 }
-  const baseCp2 = { x: start.x + (end.x - start.x) * 0.66, y: start.y + (end.y - start.y) * 0.78 }
-  const cp1Offset = normalizePoint(relation.cp1, { x: 0, y: -48 })
-  const cp2Offset = normalizePoint(relation.cp2, { x: 0, y: 48 })
-  const cp1 = { x: baseCp1.x + cp1Offset.x, y: baseCp1.y + cp1Offset.y }
-  const cp2 = { x: baseCp2.x + cp2Offset.x, y: baseCp2.y + cp2Offset.y }
-  return {
-    start,
-    end,
-    cp1,
-    cp2,
-    baseCp1,
-    baseCp2,
-    path: `M ${start.x} ${start.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${end.x} ${end.y}`,
-    label: cubicPoint(start, cp1, cp2, end, 0.5)
+// 同一側、上下排列的兩個節點：直直連過去會穿過中間的節點，預設改往外側彎。
+export function relationDefaultRoute(positions, fromId, toId) {
+  const from = positions.get(fromId)
+  const to = positions.get(toId)
+  if (!from || !to || from.side !== to.side || (from.side !== 'left' && from.side !== 'right')) return {}
+  if (from.x >= to.x + to.w || to.x >= from.x + from.w) return {}
+  const direction = from.side === 'right' ? 1 : -1
+  const others = Array.from(positions).filter(([id]) => id !== fromId && id !== toId).map(([, box]) => box)
+  const edge = box => direction > 0 ? box.x + box.w : -box.x
+  let route = {}
+  // 逐步往外鼓，直到整條線不碰任何節點（最多 30 步）。
+  for (let step = 0; step < 30; step += 1) {
+    const bulge = Math.max(edge(from), edge(to)) + 56 + step * 32
+    const flat = relationGeometry(positions, { fromId, toId, outer: from.side, cp1: { x: 0, y: 0 }, cp2: { x: 0, y: 0 } })
+    route = {
+      outer: from.side,
+      cp1: { x: direction * bulge - flat.baseCp1.x, y: 0 },
+      cp2: { x: direction * bulge - flat.baseCp2.x, y: 0 }
+    }
+    if (!crosses(relationGeometry(positions, { fromId, toId, ...route }), [...others, from, to])) break
   }
+  return route
+}
+
+function crosses({ start, cp1, cp2, end }, boxes) {
+  for (let i = 1; i < 80; i += 1) {
+    const point = cubicPoint(start, cp1, cp2, end, i / 80)
+    if (boxes.some(box => point.x > box.x + 1 && point.x < box.x + box.w - 1 && point.y > box.y + 1 && point.y < box.y + box.h - 1)) return true
+  }
+  return false
 }
 
 export function initializeRelations(ctx) {
@@ -131,6 +144,8 @@ export function initializeRelations(ctx) {
   let relationSourceId = null
 
   const selectRelation = id => {
+    // 已經選著就不重繪：雙擊的第二下重繪會把正在點的那條線換掉。
+    if (state.selectedOverlay?.type === 'relation' && state.selectedOverlay.id === id && !ctx.selection.primaryId) return
     state.selectedOverlay = { type: 'relation', id }
     ctx.selection.clear()
     ctx.renderAll()
@@ -179,7 +194,7 @@ export function initializeRelations(ctx) {
       ctx.notify('關聯線不能連到同一節點')
       return
     }
-    const command = createRelationCommand(ctx.doc, sourceId, targetId)
+    const command = createRelationCommand(ctx.doc, sourceId, targetId, relationDefaultRoute(ctx.getPositions(), sourceId, targetId))
     if (ctx.manager.execute(command)) selectRelation(command.item.id)
     else ctx.notify('這兩個節點已有關聯線')
   })
@@ -190,19 +205,39 @@ export function initializeRelations(ctx) {
 
   ctx.featureHandlers.removeRelation = id => ctx.manager.execute(removeRelationCommand(ctx.doc, id))
   ctx.featureHandlers.editRelation = startLabelEdit
-  ctx.featureHandlers.escape.push(() => {
+  const cancelPicking = () => {
     relationSourceId = null
     ctx.elements.canvas.classList.remove('is-relation-picking')
-  })
+    return true
+  }
+  ctx.featureHandlers.escape.push(cancelPicking)
+  registerAction('cancelRelation', cancelPicking)
 
   registerAction('insertRelation', () => {
+    // 已經選好兩個節點就直接連起來
+    const pair = ctx.selection.getSelectedIds()
+    if (pair.length === 2) {
+      cancelPicking()
+      const command = createRelationCommand(ctx.doc, pair[0], pair[1], relationDefaultRoute(ctx.getPositions(), pair[0], pair[1]))
+      if (!ctx.manager.execute(command)) { ctx.notify('這兩個節點已有關聯線'); return false }
+      selectRelation(command.item.id)
+      return true
+    }
     const sourceId = ctx.selection.primaryId
     if (!sourceId) { ctx.notify('請先選取關聯線起點'); return false }
     relationSourceId = sourceId
     state.selectedOverlay = null
     ctx.elements.canvas.classList.add('is-relation-picking')
-    ctx.notify('請點選關聯線的目標節點')
+    // 手機上方有自己的說明條（modes.js）
+    if (!document.body.classList.contains('is-mobile-chrome')) ctx.notify('請點選關聯線的目標節點')
     return true
+  })
+  // 右鍵選單
+  registerAction('relationEditLabel', id => { selectRelation(id); return startLabelEdit(id) })
+  registerAction('relationClearStyle', id => ctx.manager.execute(updateRelationCommand(ctx.doc, id, { style: { ...DEFAULT_STYLE } }, '清除關聯線樣式')))
+  registerAction('relationRemove', id => {
+    if (state.selectedOverlay?.id === id) state.selectedOverlay = null
+    return ctx.manager.execute(removeRelationCommand(ctx.doc, id))
   })
   registerAction('getSelectedOverlay', () => state.selectedOverlay ? { ...state.selectedOverlay } : null)
 
@@ -219,7 +254,7 @@ export function initializeRelations(ctx) {
     }
     const ids = ctx.selection.getSelectedIds()
     if (ids.length === 0) return false
-    const fallback = findNodeContext(ctx.doc.root, ctx.selection.primaryId)?.parent?.id || ctx.doc.root.id
+    const fallback = runAction('selectionAfterRemove', ids)
     if (!ctx.manager.execute(deleteNodesWithOverlaysCommand(ctx.doc, ids))) return false
     ctx.selection.set([fallback])
     return true
@@ -229,7 +264,7 @@ export function initializeRelations(ctx) {
     const selected = state.selectedOverlay
     if (selected?.type === 'relation') return startLabelEdit(selected.id)
     if (selected?.type === 'summary') return ctx.featureHandlers.editSummary?.(selected.id) || false
-    return ctx.selection.primaryId ? ctx.edit.start(ctx.selection.primaryId) : false
+    return ctx.selection.primaryId ? ctx.edit.startAtEnd(ctx.selection.primaryId) : false
   })
 
   registerAction('applyRelationStyle', patch => {
@@ -283,7 +318,12 @@ function drawRelations(overlayCtx, appCtx, selectRelation, startLabelEdit) {
     })
     hit.addEventListener('click', event => { event.stopPropagation(); selectRelation(relation.id) })
     hit.addEventListener('dblclick', event => { event.stopPropagation(); selectRelation(relation.id); startLabelEdit(relation.id) })
-    group.append(hit, path)
+    const arrow = svgElement('path', {
+      d: relationArrow(geometry, Number(path.getAttribute('stroke-width'))),
+      class: 'relation-arrow',
+      fill: relation.style?.color || DEFAULT_STYLE.color
+    })
+    group.append(hit, path, arrow)
 
     if (relation.label || selected) {
       const label = svgElement('g', {
@@ -301,58 +341,88 @@ function drawRelations(overlayCtx, appCtx, selectRelation, startLabelEdit) {
       group.append(label)
     }
 
-    if (selected) appendRelationHandles(group, relation, geometry, appCtx)
     svgLayer.append(group)
+    // 控制點與端點要蓋在節點上面才拖得到：放在節點層裡的獨立 SVG（節點層重繪時一起清掉）。
+    if (selected) overlayCtx.nodesLayer.append(createHandleLayer(groupAttrs, group, relation, geometry, appCtx))
   }
 }
 
-function appendRelationHandles(group, relation, geometry, ctx) {
-  group.append(
+function createHandleLayer(groupAttrs, group, relation, geometry, ctx) {
+  const layer = svgElement('svg', { class: 'relation-handles-layer', width: 1, height: 1 })
+  const handles = svgElement('g', { ...groupAttrs, class: 'relation-handles' })
+  appendRelationHandles(handles, group, relation, geometry, ctx)
+  layer.append(handles)
+  return layer
+}
+
+function appendRelationHandles(handles, group, relation, geometry, ctx) {
+  handles.append(
     svgElement('path', { d: `M ${geometry.start.x} ${geometry.start.y} L ${geometry.cp1.x} ${geometry.cp1.y}`, class: 'relation-guide' }),
     svgElement('path', { d: `M ${geometry.end.x} ${geometry.end.y} L ${geometry.cp2.x} ${geometry.cp2.y}`, class: 'relation-guide' })
   )
   for (const key of ['cp1', 'cp2']) {
     const point = geometry[key]
     const handle = svgElement('circle', { cx: point.x, cy: point.y, r: 7, class: 'relation-control', 'data-handle': key })
-    handle.addEventListener('pointerdown', event => beginControlDrag(event, relation, key, geometry, ctx, group))
-    group.append(handle)
+    handle.addEventListener('pointerdown', event => beginControlDrag(event, relation, key, geometry, ctx, group, handle))
+    handles.append(handle)
   }
   for (const key of ['fromId', 'toId']) {
     const point = key === 'fromId' ? geometry.start : geometry.end
     const handle = svgElement('circle', { cx: point.x, cy: point.y, r: 6, class: 'relation-endpoint', 'data-handle': key })
-    handle.addEventListener('pointerdown', event => beginEndpointDrag(event, relation, key, geometry, ctx, group))
-    group.append(handle)
+    handle.addEventListener('pointerdown', event => beginEndpointDrag(event, relation, key, geometry, ctx, group, handle))
+    handles.append(handle)
   }
 }
 
-function beginControlDrag(event, relation, key, geometry, ctx, group) {
+// 節點換側後第一次拖控制點：另一個控制點的偏移照畫面上的方向存回去。
+function mirrored(relation, draggedKey, outer) {
+  const other = draggedKey === 'cp1' ? 'cp2' : 'cp1'
+  const point = normalizePoint(relation[other])
+  return { outer, [other]: { x: -point.x, y: point.y } }
+}
+
+function beginControlDrag(event, relation, key, geometry, ctx, group, handle) {
   // 右鍵是框選／右鍵選單的手勢，不得順便改文件
   if (event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
   const pointerId = event.pointerId
   let latest = geometry[key]
+  let moved = false
   const move = moveEvent => {
     if (moveEvent.pointerId !== pointerId) return
     latest = ctx.viewport.screenToWorld(moveEvent.clientX, moveEvent.clientY)
-    group.querySelector(`[data-handle="${key}"]`)?.setAttribute('cx', latest.x)
-    group.querySelector(`[data-handle="${key}"]`)?.setAttribute('cy', latest.y)
+    moved = true
+    handle.setAttribute('cx', latest.x)
+    handle.setAttribute('cy', latest.y)
     const cp1 = key === 'cp1' ? latest : geometry.cp1
     const cp2 = key === 'cp2' ? latest : geometry.cp2
     group.querySelector('.relation-path')?.setAttribute('d', `M ${geometry.start.x} ${geometry.start.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${geometry.end.x} ${geometry.end.y}`)
+    group.querySelector('.relation-arrow')?.setAttribute('d', relationArrow({ ...geometry, cp1, cp2 }, Number(group.querySelector('.relation-path')?.getAttribute('stroke-width'))))
   }
+  const disposeEscape = cancelOnEscape(() => {
+    cleanupPointer(move, end)
+    swallowNextClick({ released: false })
+    ctx.renderAll()
+  })
   const end = endEvent => {
     if (endEvent.pointerId !== pointerId) return
     cleanupPointer(move, end)
+    disposeEscape()
+    if (endEvent.type === 'pointercancel') { ctx.renderAll(); return }
+    if (!moved) return
     const base = key === 'cp1' ? geometry.baseCp1 : geometry.baseCp2
-    ctx.manager.execute(updateRelationCommand(ctx.doc, relation.id, { [key]: { x: latest.x - base.x, y: latest.y - base.y } }))
+    ctx.manager.execute(updateRelationCommand(ctx.doc, relation.id, {
+      [key]: { x: latest.x - base.x, y: latest.y - base.y },
+      ...(geometry.outer && geometry.outer !== relation.outer ? mirrored(relation, key, geometry.outer) : {})
+    }))
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
   window.addEventListener('pointercancel', end)
 }
 
-function beginEndpointDrag(event, relation, key, geometry, ctx, group) {
+function beginEndpointDrag(event, relation, key, geometry, ctx, group, handle) {
   if (event.button !== 0) return
   event.preventDefault()
   event.stopPropagation()
@@ -363,13 +433,21 @@ function beginEndpointDrag(event, relation, key, geometry, ctx, group) {
     latest = ctx.viewport.screenToWorld(moveEvent.clientX, moveEvent.clientY)
     const start = key === 'fromId' ? latest : geometry.start
     const endPoint = key === 'toId' ? latest : geometry.end
-    group.querySelector(`[data-handle="${key}"]`)?.setAttribute('cx', latest.x)
-    group.querySelector(`[data-handle="${key}"]`)?.setAttribute('cy', latest.y)
+    handle.setAttribute('cx', latest.x)
+    handle.setAttribute('cy', latest.y)
     group.querySelector('.relation-path')?.setAttribute('d', `M ${start.x} ${start.y} C ${geometry.cp1.x} ${geometry.cp1.y}, ${geometry.cp2.x} ${geometry.cp2.y}, ${endPoint.x} ${endPoint.y}`)
+    group.querySelector('.relation-arrow')?.setAttribute('d', relationArrow({ ...geometry, start, end: endPoint }, Number(group.querySelector('.relation-path')?.getAttribute('stroke-width'))))
   }
+  const disposeEscape = cancelOnEscape(() => {
+    cleanupPointer(move, end)
+    swallowNextClick({ released: false })
+    ctx.renderAll()
+  })
   const end = endEvent => {
     if (endEvent.pointerId !== pointerId) return
     cleanupPointer(move, end)
+    disposeEscape()
+    if (endEvent.type === 'pointercancel') { ctx.renderAll(); return }
     const nodeElement = document.elementsFromPoint(endEvent.clientX, endEvent.clientY).find(element => element.classList?.contains('mind-node'))
     const targetId = nodeElement?.dataset.nodeId
     if (!targetId) { ctx.renderAll(); return }
@@ -403,12 +481,12 @@ function collectRemoved(collection, predicate) {
     .filter(record => predicate(record.item))
 }
 
-function summaryTouchesDeletedNode(doc, summary, deletedIds) {
+function summaryTouchesDeletedNode(doc, summary, deletedIds, positions) {
   if (deletedIds.has(summary.parentId) || deletedIds.has(summary.startNodeId) || deletedIds.has(summary.endNodeId)) return true
   const parent = findNode(doc.root, summary.parentId)
   if (!parent) return false
   if (summary.startNodeId && summary.endNodeId) {
-    return getSummaryNodes(summary, parent, doc.layout).some(node => deletedIds.has(node.id))
+    return getSummaryNodes(summary, parent, doc.layout, positions).some(node => deletedIds.has(node.id))
   }
   if (!Number.isFinite(Number(summary.startIndex)) || !Number.isFinite(Number(summary.endIndex))) return false
   const start = Math.max(0, Number(summary.startIndex))
@@ -476,26 +554,6 @@ function normalizeRelationStyle(style = {}) {
   }
 }
 
-function normalizePoint(point, fallback = { x: 0, y: 0 }) {
-  return {
-    x: Number.isFinite(Number(point?.x)) ? Number(point.x) : fallback.x,
-    y: Number.isFinite(Number(point?.y)) ? Number(point.y) : fallback.y
-  }
-}
-
-function cubicPoint(p0, p1, p2, p3, t) {
-  const a = (1 - t) ** 3
-  const b = 3 * (1 - t) ** 2 * t
-  const c = 3 * (1 - t) * t ** 2
-  const d = t ** 3
-  return { x: a * p0.x + b * p1.x + c * p2.x + d * p3.x, y: a * p0.y + b * p1.y + c * p2.y + d * p3.y }
-}
-
-function relationDash(style) {
-  return ({ dotted: '2 7', dashed: '9 7', 'dash-dot': '10 5 2 5', 'long-dash': '16 8' })[style] || ''
-}
-
-function centerX(position) { return position.x + position.w / 2 }
 function clamp(value, min, max, fallback) {
   const number = Number(value)
   return Number.isFinite(number) ? Math.max(min, Math.min(max, number)) : fallback

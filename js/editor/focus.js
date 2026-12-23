@@ -1,7 +1,7 @@
 /**
  * 專注模式：只保留畫布與明確退出入口，不修改文件或 viewport 狀態。
  */
-import { registerAction } from './actions.js'
+import { registerAction, runAction } from './actions.js'
 
 export function initFocus(ctx) {
   const controller = new FocusController(ctx)
@@ -38,6 +38,7 @@ class FocusController {
 
   enter() {
     if (this.active || document.body.classList.contains('is-presentation-mode')) return false
+    runAction('cancelExport')
     this.active = true
     this.previousFocus = document.activeElement
     document.body.classList.remove('is-focus-mode')
@@ -50,6 +51,7 @@ class FocusController {
 
   exit() {
     if (!this.active) return false
+    runAction('cancelExport')
     this.active = false
     document.body.classList.remove('is-c1-focus-mode', 'is-focus-mode')
     this.exitButton.hidden = true

@@ -1,6 +1,7 @@
 /**
  * 更多選單、專注模式與快捷鍵說明面板。
  */
+import { documentActions } from '../document-actions.mjs'
 import { hasAction, registerAction, runAction } from './actions.js'
 import { ACTION_BINDINGS, findShortcutBinding, isFormTarget } from './keyboard.js'
 import { walkNodes } from './model.js'
@@ -11,7 +12,7 @@ const ACTION_LABELS = {
   insertParent: '插入上級節點', insertChild: '插入下級節點', insertAfter: '插入同級節點', toggleCollapse: '展開／收合',
   dissolve: '分解節點', remove: '刪除', moveUp: '同級上移', moveDown: '同級下移', duplicate: '複製節點', edit: '編輯文字',
   navigateUp: '選取上方節點', navigateDown: '選取下方節點', navigateLeft: '選取左方節點', navigateRight: '選取右方節點',
-  formatPainter: '格式刷', insertLink: '插入連結', insertNote: '插入備註', insertSummary: '新增概要', insertImage: '插入圖片',
+  formatPainter: '格式刷', toggleBold: '粗體', toggleItalic: '斜體', toggleUnderline: '底線', insertLink: '插入連結', insertNote: '插入備註', insertSummary: '新增概要', insertImage: '插入圖片',
   openIcons: '開啟圖示', insertRelation: '新增關聯線', findReplace: '尋找與取代', floatingNode: '新增懸浮節點',
   fit: '適合畫布', centerRoot: '根節點置中', zoomReset: '縮放 100%', toggleFullscreen: '全螢幕', nextTheme: '下一個主題'
 }
@@ -45,6 +46,10 @@ export function initializeShortcutHelp(ctx) {
 }
 
 function createMoreMenu(ctx) {
+  registerAction('duplicateDocument', () => {
+    void duplicateOpenDocument(ctx)
+    return true
+  })
   const menu = document.createElement('div')
   menu.className = 'feature-popover more-menu'
   menu.hidden = true
@@ -53,6 +58,7 @@ function createMoreMenu(ctx) {
     <button type="button" data-more-placeholder="團隊協作"><span>團隊協作</span><small>即將推出</small></button>
     <button type="button" data-more-action="findReplace"><span>尋找與取代</span><kbd>Ctrl+F</kbd></button>
     <button type="button" data-more-action="history"><span>歷史版本</span><kbd>Shift+Alt+H</kbd></button>
+    <button type="button" data-more-action="duplicateDocument"><span>建立副本</span></button>
     <button type="button" data-more-action="tidyLayout"><span>一鍵整理</span><kbd>Ctrl+Shift+L</kbd></button>
     <label class="more-toggle"><span>顯示評論</span><input type="checkbox" data-comment-toggle checked><i></i></label>
     <button type="button" data-more-action="shortcutHelp"><span>快速鍵</span><kbd>?</kbd></button>
@@ -179,4 +185,16 @@ function shortcutText(binding) {
   const names = { ' ': 'Space', ArrowUp: '↑', ArrowDown: '↓', ArrowLeft: '←', ArrowRight: '→', Delete: 'Delete', Tab: 'Tab', Enter: 'Enter', Escape: 'Esc' }
   parts.push(names[binding.key] || (binding.key.length === 1 ? binding.key.toUpperCase() : binding.key))
   return parts.join(' + ')
+}
+
+// 6C：編輯畫面另存一份。畫面上打到一半的字先存好，副本才是現在看到的樣子。
+async function duplicateOpenDocument(ctx) {
+  if (ctx.flushLocal && !(await ctx.flushLocal()).ok) return ctx.notify('目前的內容還沒存好，先不建立副本。請處理上方的提示再試一次。')
+  try {
+    const copy = await documentActions.duplicate(ctx.doc.id)
+    ctx.notify(copy ? `已建立副本「${copy.title}」，回首頁就看得到。` : '沒有建立副本。')
+  } catch (error) {
+    console.error('MindFlow：建立副本沒有成功', error)
+    ctx.notify('建立副本做到一半：這台裝置現在寫不進去。可能已經做好了，請回首頁看一下清單。')
+  }
 }

@@ -1,7 +1,6 @@
 /**
  * 資料驅動主題、樣式 metadata 與 mini-SVG；不依賴 DOM，可直接單元測試。
  */
-import { buildMapRootLookup } from './model.js'
 
 const FONT_STACK = 'Inter, "Segoe UI", "Noto Sans TC", sans-serif'
 const STYLE_SEPARATOR = '|'
@@ -9,7 +8,7 @@ const CUSTOM_THEMES_KEY = 'mindflow.theme.custom'
 const DEFAULT_THEME_KEY = 'mindflow.theme.default'
 const NODE_WIDTH_MIN = 60
 const NODE_WIDTH_MAX = 500
-const DEFAULT_SPACING = 30
+export const DEFAULT_SPACING = 30
 
 function style(overrides = {}) {
   return Object.freeze({
@@ -353,32 +352,6 @@ export function withScopedSpacing(value, patch = {}) {
   return encodeStyleToken(parsed.lineStyle, metadata, parsed.lineStyle)
 }
 
-export function applyScopedSpacing(root, positions) {
-  if (!root || !(positions instanceof Map)) return positions
-  // 主圖 root 的節點級間距不得把獨立心智圖一起縮放（它們是另一張圖）。
-  const mapRoots = buildMapRootLookup(root)
-  walkThemeNodes(root, node => {
-    const spacing = getScopedSpacing(node)
-    const anchor = positions.get(node.id)
-    if (!spacing || !anchor) return
-    const anchorMap = mapRoots.get(node.id)
-    const descendants = collectDescendantIds(node).filter(id => mapRoots.get(id) === anchorMap)
-    const anchorX = anchor.x + anchor.w / 2
-    const anchorY = anchor.y + anchor.h / 2
-    const scaleX = spacing.spacingH / DEFAULT_SPACING
-    const scaleY = spacing.spacingV / DEFAULT_SPACING
-    for (const id of descendants) {
-      const position = positions.get(id)
-      if (!position) continue
-      const centerX = position.x + position.w / 2
-      const centerY = position.y + position.h / 2
-      position.x = anchorX + (centerX - anchorX) * scaleX - position.w / 2
-      position.y = anchorY + (centerY - anchorY) * scaleY - position.h / 2
-    }
-  })
-  return positions
-}
-
 export function getNodeAppearance(node, depth, selectedTheme) {
   const activeTheme = selectedTheme || themes['classic-blue']
   const base = depth === 0 ? activeTheme.rootStyle : depth === 1 ? activeTheme.level2Style : activeTheme.leafStyle
@@ -503,13 +476,6 @@ function walkThemeNodes(root, visitor, depth = 0) {
   for (const child of root.children || []) walkThemeNodes(child, visitor, depth + 1)
 }
 
-function collectDescendantIds(node) {
-  const ids = []
-  for (const child of node.children || []) {
-    ids.push(child.id, ...collectDescendantIds(child))
-  }
-  return ids
-}
 
 function looksLikeNewBlankDocument(doc) {
   if (doc.themeId !== 'classic-blue' || doc.canvas?.background !== '#f5f5f5') return false

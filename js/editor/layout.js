@@ -3,6 +3,9 @@
  */
 
 import { getFloatingMeta } from './model.js'
+import { summarySideGroups } from './summary-geometry.js'
+import { DEFAULT_SPACING, getScopedSpacing } from './themes.js'
+import { iconStripSize } from './icon-strip.js'
 
 export const HORIZONTAL_GAP = 48
 export const VERTICAL_GAP = 42
@@ -53,24 +56,32 @@ export function layout(doc, measureFn) {
   // 在原圖上留下一條通往空位的連線殘段（晨睿 2026-09-06 回報的畫面）。
   const independentRoots = (Array.isArray(doc.root.children) ? doc.root.children : [])
     .filter(child => getFloatingMeta(child))
+  const scaleX = documentScale(doc.canvas?.spacingH)
+  const scaleY = documentScale(doc.canvas?.spacingV)
+  // 間距縮小：排版時縮空隙（節點大小不變，不會疊）；放大：排完再把中心距離拉開。
+  const gap = { x: Math.min(1, scaleX), y: Math.min(1, scaleY) }
+  const spread = { x: Math.max(1, scaleX), y: Math.max(1, scaleY) }
+
   const meta = buildMeta(doc.root, 0, measureFn, independentRoots)
-  const box = composeSubtree(meta, globalLayout)
+  const box = composeSubtree(meta, globalLayout, null, gap, doc.summaries)
+  applyManualOffsets(box.positions, meta)
+  spreadAround(box.positions, doc.root.id, spread)
   const root = box.positions.get(doc.root.id)
   if (!root) return new Map()
+  const rootOffset = manualOffset(doc.root)
 
   // 根節點中心固定在世界座標原點，切換佈局時 viewport 不會無故漂移。
-  const centered = translatePositions(box.positions, -root.x - root.w / 2, -root.y - root.h / 2)
-  applyManualOffsets(centered, meta)
+  const centered = translatePositions(box.positions, rootOffset.x - root.x - root.w / 2, rootOffset.y - root.y - root.h / 2)
 
   // 每張獨立心智圖用同一套演算法自成一棵樹（depth 從 0 起算＝中心主題），
   // 再整棵平移到它自己的座標，子節點因此永遠跟著走。
   for (const independent of independentRoots) {
     const anchor = getFloatingMeta(independent)
     const subMeta = buildMeta(independent, 0, measureFn)
-    const subBox = composeSubtree(subMeta, globalLayout)
-    const subRoot = subBox.positions.get(independent.id)
-    if (!subRoot) continue
+    const subBox = composeSubtree(subMeta, globalLayout, null, gap, doc.summaries)
+    if (!subBox.positions.get(independent.id)) continue
     applyManualOffsets(subBox.positions, subMeta)
+    spreadAround(subBox.positions, independent.id, spread)
     // token 座標定義為獨立圖 root 的最終位置：先套後代的手動位移，再整棵對齊 token，
     // 這樣舊檔即使 root 帶 legacy offset 也不會位移（過去 overlay 會把 root 壓回 token）。
     const offsetRoot = subBox.positions.get(independent.id)
@@ -82,8 +93,10 @@ export function layout(doc, measureFn) {
 
 function buildMeta(node, depth, measureFn, excluded = []) {
   const measured = measureFn(node, depth) || {}
-  const w = finiteDimension(measured.w, 80, 360)
+  // 圖片最寬 360 再加左右留白，不能被一般節點的 360 上限切掉。
+  const w = finiteDimension(measured.w, 80, (node.image?.src ? 520 : 360) + iconStripSize(node).w)
   const h = finiteDimension(measured.h, 32, 1000)
+  // 圖示在節點框裡面（量測時已經算進寬高），排版不用另外留位置
   return {
     node,
     depth,
@@ -97,7 +110,15 @@ function buildMeta(node, depth, measureFn, excluded = []) {
   }
 }
 
-function composeSubtree(meta, inheritedLayout) {
+// branchSide：平衡心智圖裡這棵子樹長在哪一側。只有中心主題左右分配，下面每一層都順著自己那一側往外長。
+function composeSubtree(meta, inheritedLayout, branchSide, inheritedGap, summaries) {
+  const scoped = getScopedSpacing(meta.node)
+  const scale = { x: (scoped?.spacingH ?? DEFAULT_SPACING) / DEFAULT_SPACING, y: (scoped?.spacingV ?? DEFAULT_SPACING) / DEFAULT_SPACING }
+  const gap = { x: inheritedGap.x * Math.min(1, scale.x), y: inheritedGap.y * Math.min(1, scale.y) }
+  const finish = () => {
+    spreadAround(positions, meta.node.id, { x: Math.max(1, scale.x), y: Math.max(1, scale.y) })
+    return makeBox(meta, positions)
+  }
   const localLayout = normalizeStructure(meta.node.style?.structure, inheritedLayout)
   const positions = new Map([[
     meta.node.id,
@@ -105,138 +126,160 @@ function composeSubtree(meta, inheritedLayout) {
   ]])
   if (meta.children.length === 0) return makeBox(meta, positions)
 
-  const children = meta.children.map(child => ({
-    meta: child,
-    box: composeSubtree(child, localLayout)
-  }))
+  const compose = (child, side = null) => ({ meta: child, box: composeSubtree(child, localLayout, side, gap, summaries) })
+  if (localLayout === 'mindmap-both') {
+    // 節點自己指定平衡心智圖時照它的（左右分）；繼承來的才順著所在側。
+    const ownStructure = !isInheritStructure(meta.node.style?.structure)
+    if (branchSide && !ownStructure) {
+      arrangeVerticalGroup(meta, positions, meta.children.map(child => compose(child, branchSide)), branchSide === 'left' ? -1 : 1, 'mindmap-both', gap)
+    } else arrangeBalanced(meta, positions, compose, gap, summaries)
+    return finish()
+  }
 
-  if (localLayout === 'mindmap-both') arrangeBalanced(meta, positions, children)
-  else if (localLayout === 'mindmap-left') arrangeHorizontal(meta, positions, children, -1, localLayout)
-  else if (localLayout === 'org') arrangeOrg(meta, positions, children)
-  else if (localLayout === 'tree-right' || localLayout === 'tree-left') arrangeTree(meta, positions, children, localLayout)
-  else if (localLayout === 'timeline-h') arrangeTimelineHorizontal(meta, positions, children)
-  else if (localLayout === 'timeline-v') arrangeTimelineVertical(meta, positions, children)
-  else if (localLayout === 'fishbone') arrangeFishbone(meta, positions, children)
-  else arrangeHorizontal(meta, positions, children, 1, 'mindmap-right')
+  const children = meta.children.map(child => compose(child))
+  if (localLayout === 'mindmap-left') arrangeVerticalGroup(meta, positions, children, -1, localLayout, gap)
+  else if (localLayout === 'org') arrangeOrg(meta, positions, children, gap)
+  else if (localLayout === 'tree-right' || localLayout === 'tree-left') arrangeTree(meta, positions, children, localLayout, gap)
+  else if (localLayout === 'timeline-h') arrangeTimelineHorizontal(meta, positions, children, gap)
+  else if (localLayout === 'timeline-v') arrangeTimelineVertical(meta, positions, children, gap)
+  else if (localLayout === 'fishbone') arrangeFishbone(meta, positions, children, gap)
+  else arrangeVerticalGroup(meta, positions, children, 1, 'mindmap-right', gap)
 
-  return makeBox(meta, positions)
+  return finish()
 }
 
-function arrangeBalanced(meta, positions, children) {
+const ownSide = node => node?.side === 'left' || node?.side === 'right' ? node.side : null
+
+function arrangeBalanced(meta, positions, compose, gap, summaries) {
   const groups = { left: [], right: [] }
   let leftHeight = 0
   let rightHeight = 0
-  for (const child of children) {
-    let side = child.meta.node.side
-    if (side !== 'left' && side !== 'right') side = leftHeight <= rightHeight ? 'left' : 'right'
+  const together = summarySideGroups(meta.node, summaries)
+  for (const childMeta of meta.children) {
+    const group = together.get(childMeta.node.id)
+    const side = (group ? group.side : ownSide(childMeta.node)) || (leftHeight <= rightHeight ? 'left' : 'right')
+    if (group) group.side = side
+    const child = compose(childMeta, side)
     groups[side].push(child)
-    const height = child.box.bounds.height + (groups[side].length > 1 ? SUBTREE_GAP : 0)
+    const height = child.box.bounds.height + (groups[side].length > 1 ? SUBTREE_GAP * gap.y : 0)
     if (side === 'left') leftHeight += height
     else rightHeight += height
   }
-  arrangeVerticalGroup(meta, positions, groups.left, -1, 'mindmap-both')
-  arrangeVerticalGroup(meta, positions, groups.right, 1, 'mindmap-both')
+  arrangeVerticalGroup(meta, positions, groups.left, -1, 'mindmap-both', gap)
+  arrangeVerticalGroup(meta, positions, groups.right, 1, 'mindmap-both', gap)
 }
 
-function arrangeHorizontal(meta, positions, children, direction, connector) {
-  arrangeVerticalGroup(meta, positions, children, direction, connector)
-}
-
-function arrangeVerticalGroup(meta, positions, children, direction, connector) {
+function arrangeVerticalGroup(meta, positions, children, direction, connector, gap) {
   if (children.length === 0) return
-  const gap = childrenGap(children)
-  const totalHeight = children.reduce((sum, child) => sum + child.box.bounds.height, 0) + gap
+  const totalHeight = children.reduce((sum, child) => sum + child.box.bounds.height, 0) + childrenGap(children) * gap.y
   let cursorY = meta.h / 2 - totalHeight / 2
 
   children.forEach((child, index) => {
     const bounds = child.box.bounds
     const dx = direction > 0
-      ? meta.w + HORIZONTAL_GAP - bounds.minX
-      : -HORIZONTAL_GAP - bounds.maxX
+      ? meta.w + HORIZONTAL_GAP * gap.x - bounds.minX
+      : -HORIZONTAL_GAP * gap.x - bounds.maxX
     const dy = cursorY - bounds.minY
     mergeBox(positions, child.box, dx, dy, {
       rootId: child.meta.node.id,
       connector,
       side: direction > 0 ? 'right' : 'left'
     })
-    cursorY += bounds.height + (index < children.length - 1 ? childGap(child, children[index + 1]) : 0)
+    cursorY += bounds.height + (index < children.length - 1 ? childGap(child, children[index + 1]) * gap.y : 0)
   })
 }
 
-function arrangeOrg(meta, positions, children) {
-  const totalWidth = children.reduce((sum, child) => sum + child.box.bounds.width, 0) + Math.max(0, children.length - 1) * SUBTREE_GAP
+function arrangeOrg(meta, positions, children, gap) {
+  const totalWidth = children.reduce((sum, child) => sum + child.box.bounds.width, 0) + Math.max(0, children.length - 1) * SUBTREE_GAP * gap.x
   let cursorX = meta.w / 2 - totalWidth / 2
   for (const child of children) {
     const bounds = child.box.bounds
-    mergeBox(positions, child.box, cursorX - bounds.minX, meta.h + VERTICAL_GAP - bounds.minY, {
+    mergeBox(positions, child.box, cursorX - bounds.minX, meta.h + VERTICAL_GAP * gap.y - bounds.minY, {
       rootId: child.meta.node.id,
       connector: 'org',
       side: 'down'
     })
-    cursorX += bounds.width + SUBTREE_GAP
+    cursorX += bounds.width + SUBTREE_GAP * gap.x
   }
 }
 
-function arrangeTree(meta, positions, children, layoutName) {
+function arrangeTree(meta, positions, children, layoutName, gap) {
   const leftward = layoutName === 'tree-left'
-  let cursorY = meta.h + SIBLING_GAP
+  let cursorY = meta.h + SIBLING_GAP * gap.y
   children.forEach((child, index) => {
     const bounds = child.box.bounds
-    const dx = leftward ? -TREE_INDENT - bounds.maxX : TREE_INDENT - bounds.minX
+    const dx = leftward ? -TREE_INDENT * gap.x - bounds.maxX : TREE_INDENT * gap.x - bounds.minX
     mergeBox(positions, child.box, dx, cursorY - bounds.minY, {
       rootId: child.meta.node.id,
       connector: layoutName,
       side: leftward ? 'left' : 'right'
     })
-    cursorY += bounds.height + (index < children.length - 1 ? SIBLING_GAP : 0)
+    cursorY += bounds.height + (index < children.length - 1 ? SIBLING_GAP * gap.y : 0)
   })
 }
 
-function arrangeTimelineHorizontal(meta, positions, children) {
-  let cursorX = meta.w + HORIZONTAL_GAP
+function arrangeTimelineHorizontal(meta, positions, children, gap) {
+  let cursorX = meta.w + HORIZONTAL_GAP * gap.x
   children.forEach((child, index) => {
     const bounds = child.box.bounds
     const above = index % 2 === 0
     const dx = cursorX - bounds.minX
-    const dy = above ? -VERTICAL_GAP - bounds.maxY : meta.h + VERTICAL_GAP - bounds.minY
+    const dy = above ? -VERTICAL_GAP * gap.y - bounds.maxY : meta.h + VERTICAL_GAP * gap.y - bounds.minY
     mergeBox(positions, child.box, dx, dy, {
       rootId: child.meta.node.id,
       connector: 'timeline-h',
       side: above ? 'up' : 'down'
     })
-    cursorX += bounds.width + HORIZONTAL_GAP
+    cursorX += bounds.width + HORIZONTAL_GAP * gap.x
   })
 }
 
-function arrangeTimelineVertical(meta, positions, children) {
-  let cursorY = meta.h + VERTICAL_GAP
+function arrangeTimelineVertical(meta, positions, children, gap) {
+  let cursorY = meta.h + VERTICAL_GAP * gap.y
   children.forEach((child, index) => {
     const bounds = child.box.bounds
     const leftward = index % 2 === 0
-    const dx = leftward ? -HORIZONTAL_GAP - bounds.maxX : meta.w + HORIZONTAL_GAP - bounds.minX
+    const dx = leftward ? -HORIZONTAL_GAP * gap.x - bounds.maxX : meta.w + HORIZONTAL_GAP * gap.x - bounds.minX
     mergeBox(positions, child.box, dx, cursorY - bounds.minY, {
       rootId: child.meta.node.id,
       connector: 'timeline-v',
       side: leftward ? 'left' : 'right'
     })
-    cursorY += bounds.height + VERTICAL_GAP
+    cursorY += bounds.height + VERTICAL_GAP * gap.y
   })
 }
 
-function arrangeFishbone(meta, positions, children) {
-  let cursorX = -HORIZONTAL_GAP
+function arrangeFishbone(meta, positions, children, gap) {
+  let cursorX = -HORIZONTAL_GAP * gap.x
   children.forEach((child, index) => {
     const bounds = child.box.bounds
     const above = index % 2 === 0
     const dx = cursorX - bounds.maxX
-    const dy = above ? -VERTICAL_GAP - bounds.maxY : meta.h + VERTICAL_GAP - bounds.minY
+    const dy = above ? -VERTICAL_GAP * gap.y - bounds.maxY : meta.h + VERTICAL_GAP * gap.y - bounds.minY
     mergeBox(positions, child.box, dx, dy, {
       rootId: child.meta.node.id,
       connector: 'fishbone',
       side: above ? 'up' : 'down'
     })
-    cursorX -= bounds.width + HORIZONTAL_GAP
+    cursorX -= bounds.width + HORIZONTAL_GAP * gap.x
   })
+}
+
+// 以 anchorId 為中心把其他節點的中心距離拉開（倍率 ≥1，拉開不會造成重疊）。
+function spreadAround(positions, anchorId, scale) {
+  const anchor = positions.get(anchorId)
+  if (!anchor || (scale.x === 1 && scale.y === 1)) return
+  const anchorX = anchor.x + anchor.w / 2
+  const anchorY = anchor.y + anchor.h / 2
+  for (const [id, position] of positions) {
+    if (id === anchorId) continue
+    position.x = anchorX + (position.x + position.w / 2 - anchorX) * scale.x - position.w / 2
+    position.y = anchorY + (position.y + position.h / 2 - anchorY) * scale.y - position.h / 2
+  }
+}
+
+function documentScale(value) {
+  return Math.max(0.72, Math.min(2.4, 1 + ((Number(value) || DEFAULT_SPACING) - DEFAULT_SPACING) / 50))
 }
 
 function makeBox(meta, positions) {
@@ -262,8 +305,12 @@ function translatePositions(source, dx, dy) {
   }]))
 }
 
+function isInheritStructure(value) {
+  return !value || value === 'inherit' || value === 'default'
+}
+
 function normalizeStructure(value, inheritedLayout) {
-  if (!value || value === 'inherit' || value === 'default') return normalizeLayoutName(inheritedLayout)
+  if (isInheritStructure(value)) return normalizeLayoutName(inheritedLayout)
   return normalizeLayoutName(value, inheritedLayout)
 }
 
@@ -271,13 +318,16 @@ function applyManualOffsets(positions, meta) {
   walkMeta(meta, current => {
     const position = positions.get(current.node.id)
     if (!position) return
-    const style = current.node.style || {}
-    const nested = style.manualOffset && typeof style.manualOffset === 'object' ? style.manualOffset : {}
-    const offsetX = finiteOffset(style.offsetX ?? style.manualX ?? nested.x)
-    const offsetY = finiteOffset(style.offsetY ?? style.manualY ?? nested.y)
-    position.x += offsetX
-    position.y += offsetY
+    const offset = manualOffset(current.node)
+    position.x += offset.x
+    position.y += offset.y
   })
+}
+
+function manualOffset(node) {
+  const style = node.style || {}
+  const nested = style.manualOffset && typeof style.manualOffset === 'object' ? style.manualOffset : {}
+  return { x: finiteOffset(style.offsetX ?? style.manualX ?? nested.x), y: finiteOffset(style.offsetY ?? style.manualY ?? nested.y) }
 }
 
 function walkMeta(meta, visitor) {

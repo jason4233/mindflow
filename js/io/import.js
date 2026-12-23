@@ -1,11 +1,18 @@
 /**
  * MindFlow 文件的純邏輯匯入器；解析 JSON／TXT／Markdown，不存取 DOM 或檔案系統。
  */
+import { isLayoutName } from '../editor/layout.js'
 import { FLOATING_PREFIX, deserializeDoc } from '../editor/model.js'
+import { getCustomThemeList, themeIds } from '../editor/themes.js'
+import { GUESS_NOTICE, OLE_MESSAGE, decodeText, guessedBig5, isOleFile } from './decode.js'
+import { ImportError, LIMITS, checkTextSize } from './formats/common.js'
+import { LINK_PREFIX, NOTE_PREFIX, readSignature } from './signature.js'
 
 const DEFAULT_TIMESTAMP = '1970-01-01T00:00:00.000Z'
 const DEFAULT_TITLE = '未命名'
 const INDEPENDENT_IMPORT_GAP = 520 // 匯入多張圖時彼此錯開的世界座標間距
+const MAX_LOOSE_LINES = 8 // 最上層超過這麼多行就是一般清單，不是多張心智圖
+const MIN_PLAIN_LINES = 3 // 每一行都沒有下級時，這麼多行就算清單
 const VALID_LAYOUTS = new Set([
   'mindmap-right', 'mindmap-left', 'mindmap-both', 'org',
   'tree-left', 'tree-right', 'timeline-h', 'fishbone'
@@ -17,7 +24,23 @@ export function importDocumentJson(json) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('MindFlow JSON 必須是文件物件')
   }
+  if (!raw.root || typeof raw.root !== 'object' || Array.isArray(raw.root)) {
+    throw new ImportError('這不是 MindFlow 的檔：裡面沒有心智圖')
+  }
   return deserializeDoc(raw)
+}
+
+/**
+ * 匯入 .mindflow／.json 檔。.mindflow 一律是自己的；
+ * .json 誰都能寫：中心主題、版型名稱、主題名稱都認得才算（own），不然照別家的檔處理。
+ */
+export function importNativeFile(extension, source) {
+  const doc = importDocumentJson(source)
+  if (extension === '.mindflow') return { ...doc, own: true }
+  const raw = JSON.parse(stripBom(source))
+  const known = typeof raw.root.text === 'string' && Array.isArray(raw.root.children) && isLayoutName(raw.layout)
+    && (themeIds.includes(raw.themeId) || getCustomThemeList().some(item => item.id === raw.themeId))
+  return known ? { ...doc, own: true } : doc
 }
 
 /** 匯入純文字縮排大綱。 */
@@ -30,25 +53,52 @@ export function importDocumentMarkdown(source, options = {}) {
   return importOutline(source, { ...options, format: 'markdown' })
 }
 
+// 別家的檔也可能有這些字（例如電腦裡的路徑），分不出來就照原樣，只講清楚
+const OLD_TEXT_NOTICE = '這個檔裡有 \\n、\\0、\\s 或 \\\\。如果是舊版 MindFlow 匯出的文字檔，那是換行、空白節點、空格和反斜線的記號，現在照原樣留著、沒有換回來；要完整搬，請從舊版匯出 MindFlow 檔（.mindflow）。'
+
+/** 首頁匯入 .txt／.md：解碼、擋空檔與加密檔、套上限。 */
+export function importTextFile(extension, bytes, name) {
+  checkTextSize(extension, bytes.length)
+  if (isOleFile(bytes)) throw new ImportError(OLE_MESSAGE)
+  const source = decodeText(bytes)
+  if (!source.trim()) throw new ImportError('這個檔是空的')
+  const doc = importOutline(source, {
+    format: extension === '.md' ? 'markdown' : 'txt',
+    fileName: String(name || '').replace(/\.[^.]*$/, ''),
+    limits: LIMITS
+  })
+  const notices = []
+  if (guessedBig5(bytes)) notices.push(GUESS_NOTICE)
+  if (!doc.own && /\\[n0s\\]/u.test(source)) notices.push(OLD_TEXT_NOTICE)
+  if (notices.length) doc.notice = notices.join('\n')
+  return doc
+}
+
 /**
  * 將大綱文字轉成 Doc。
  * 預設 metadata 與 ID 都由輸入內容決定，確保相同輸入可得到相同輸出；
  * UI 若要每次匯入成新文件，可由 options 傳入 id、timestamp 或 idFactory。
  */
 export function importOutline(source, options = {}) {
-  const text = stripBom(String(source ?? '')).replace(/\r\n?/g, '\n')
-  const format = normalizeFormat(options.format, text)
-  const tokens = tokenizeOutline(text, format, options)
+  const { body: text, own, format: signed } = readSignature(stripBom(String(source ?? '')).replace(/\r\n?/g, '\n'))
+  // 自家檔照記號上的格式讀（改了副檔名也一樣）；匯得出去就要匯得回來，不套上限
+  const format = signed || normalizeFormat(options.format, text)
+  const limits = own ? undefined : options.limits
+  const tokens = own ? tokenizeOwn(text, format) : tokenizeOutline(text, format, options)
   const hash = hashString(`${format}\n${text}`)
   const makeId = createIdProvider(options.idFactory, hash)
-  const root = buildTree(tokens, makeId)
+  const fileName = String(options.fileName || '').trim()
+  const { root, wrapped } = buildTree(tokens, makeId, fileName, own)
+  if (limits) checkLimits(root, limits)
   const timestamp = validDateString(options.timestamp) ? options.timestamp : DEFAULT_TIMESTAMP
-  const derivedTitle = root.text.trim() || DEFAULT_TITLE
+  const derivedTitle = (wrapped ? root.text : root.text.split('\n')[0]).trim().slice(0, 100) || DEFAULT_TITLE
   const title = typeof options.title === 'string' && options.title.trim()
     ? options.title.trim()
     : derivedTitle
 
   return {
+    // 自家匯出、原封不動的檔才有這個欄位
+    ...(own ? { own: true } : {}),
     id: typeof options.id === 'string' && options.id ? options.id : `doc_import_${hash}`,
     title,
     createdAt: validDateString(options.createdAt) ? options.createdAt : timestamp,
@@ -65,6 +115,25 @@ export function importOutline(source, options = {}) {
   }
 }
 
+// 自家格式照匯出的寫法逐行讀，不猜
+function tokenizeOwn(source, format) {
+  const tokens = []
+  for (const line of source.split('\n')) {
+    const content = line.replace(/^ +/u, '')
+    const spaces = line.length - content.length
+    const previous = tokens[tokens.length - 1]
+    if (previous && content.startsWith(NOTE_PREFIX)) {
+      const note = unescapeOutlineText(content.slice(NOTE_PREFIX.length))
+      previous.notes = previous.notes === undefined ? note : `${previous.notes}\n${note}`
+    } else if (previous && content.startsWith(LINK_PREFIX)) previous.link = content.slice(LINK_PREFIX.length)
+    else if (format !== 'markdown') tokens.push({ depth: spaces / 2, text: unescapeOutlineText(content) })
+    else if (content.startsWith('# ')) tokens.push({ depth: 0, text: unescapeOutlineText(content.slice(2)) })
+    else if (content.startsWith('- ')) tokens.push({ depth: spaces / 2 + 1, text: unescapeOutlineText(content.slice(2)) })
+  }
+  return tokens
+}
+
+// 別家的檔一個字都不動：反斜線、\n 照原樣
 function tokenizeOutline(source, format, options) {
   const tabSize = clampInteger(options.tabSize, 1, 16, 2)
   const lines = source.split('\n')
@@ -72,14 +141,29 @@ function tokenizeOutline(source, format, options) {
   let indentLevels = [0]
   let activeHeadingDepth = null
 
-  for (const rawLine of lines) {
+  for (let at = 0; at < lines.length; at += 1) {
+    const rawLine = lines[at]
     if (/^[ \t]*$/u.test(rawLine)) continue
+    // 每一行最多一個節點，超過就不用再讀下去
+    if (options.limits && tokens.length > options.limits.nodes) throw tooManyNodes(options.limits)
+
+    // 程式碼區塊整塊原樣放進上一個節點的備註，裡面的 #、- 不解讀
+    const fence = format === 'markdown' ? rawLine.match(/^[ \t]*(`{3,}(?=[^`]*$)|~{3,})/u) : null
+    if (fence) {
+      const end = closingFence(lines, at, fence[1])
+      const block = lines.slice(at, end + 1).join('\n')
+      const previous = tokens[tokens.length - 1]
+      if (previous) previous.notes = previous.notes ? `${previous.notes}\n\n${block}` : block
+      else tokens.push({ depth: 0, text: block })
+      at = end
+      continue
+    }
 
     if (format === 'markdown') {
       const heading = rawLine.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.*)$/u)
       if (heading) {
         const depth = heading[1].length - 1
-        tokens.push({ depth, text: unescapeOutlineText(heading[2]) })
+        tokens.push({ depth, text: heading[2], heading: true })
         activeHeadingDepth = depth
         indentLevels = [0]
         continue
@@ -96,9 +180,27 @@ function tokenizeOutline(source, format, options) {
     const baseDepth = format === 'markdown' && activeHeadingDepth !== null
       ? activeHeadingDepth + 1
       : 0
-    tokens.push({ depth: baseDepth + relativeDepth, text: unescapeOutlineText(content) })
+    const token = { depth: baseDepth + relativeDepth, text: content }
+    tokens.push(token)
+
+    // 「- ```js」開頭的清單項：後面真的有收尾才當成區塊
+    const opened = list ? content.match(/^(`{3,}(?=[^`]*$)|~{3,})/u) : null
+    if (opened) {
+      const end = closingFence(lines, at, opened[1])
+      if (end < lines.length) {
+        token.notes = lines.slice(at + 1, end + 1).join('\n')
+        at = end
+      }
+    }
   }
   return tokens
+}
+
+// 回傳收尾那一行的索引；沒有收尾就是整份剩下的都算（回傳 lines.length）
+function closingFence(lines, start, mark) {
+  const closing = new RegExp(`^[ \\t]*${mark[0]}{${mark.length},}[ \\t]*$`, 'u')
+  for (let at = start + 1; at < lines.length; at += 1) if (closing.test(lines[at])) return at
+  return lines.length
 }
 
 function resolveIndentDepth(column, levels) {
@@ -123,33 +225,84 @@ function indentationWidth(value, tabSize) {
   return column
 }
 
-function buildTree(tokens, makeId) {
-  if (tokens.length === 0) return createImportedNode('', makeId(0))
+function buildTree(tokens, makeId, fileName, own = false) {
+  if (tokens.length === 0) return { root: createImportedNode('', makeId(0)), wrapped: false }
 
-  const root = createImportedNode(tokens[0].text, makeId(0))
-  const stack = [root]
+  // 每個零層項目和它底下的內容是一組；第一個一級標題那組當中心
+  const groups = []
+  tokens.forEach((token, index) => {
+    if (groups.length === 0 || token.depth <= 0) groups.push([])
+    groups[groups.length - 1].push({ ...token, index })
+  })
+  const titled = groups.findIndex(group => group[0].heading && group[0].depth === 0)
+  const loose = groups.length - (titled >= 0 ? 1 : 0)
+  // 自家檔的每個零層項目就是一張圖；「清單掛在檔名底下」只用在別家的檔
+  const wrapped = !own && (loose > MAX_LOOSE_LINES || (groups.length >= MIN_PLAIN_LINES && groups.every(group => group.length === 1)))
+
+  if (wrapped) {
+    // 沒有一級標題時用檔名當中心，最高層的標題和零層行同一層
+    if (titled < 0) {
+      const headings = tokens.filter(token => token.heading).map(token => token.depth)
+      const lift = headings.length ? Math.min(...headings) : 0
+      if (lift > 0) {
+        const first = tokens.findIndex(token => token.heading)
+        const lifted = tokens.map((token, index) => index < first ? token : { ...token, depth: token.depth - lift })
+        return buildTree(lifted.map(token => ({ ...token, heading: false })), makeId, fileName)
+      }
+    }
+    const nodes = groups.map(group => buildGroup(group, makeId))
+    const root = titled >= 0 ? nodes[titled] : createImportedNode(fileName || DEFAULT_TITLE, makeId(tokens.length))
+    const before = titled >= 0 ? nodes.slice(0, titled) : nodes
+    const after = titled >= 0 ? nodes.slice(titled + 1) : []
+    root.children = [...before, ...root.children, ...after]
+    return { root, wrapped: titled < 0 }
+  }
+
   // 匯出端會把每張獨立心智圖輸出成另一個零層段落；匯入時要還原成獨立心智圖
   // （root 的直屬子節點 + 座標 token），並讓它底下的縮排項目掛在它身上，
   // 而不是全部拉平成主圖的子節點。
-  let independentIndex = 0
+  const nodes = groups.map(group => buildGroup(group, makeId))
+  const [root] = nodes.splice(Math.max(0, titled), 1)
+  nodes.forEach((node, index) => {
+    node.icons = [`${FLOATING_PREFIX}${INDEPENDENT_IMPORT_GAP * (index + 1)},${-INDEPENDENT_IMPORT_GAP}`]
+    root.children.push(node)
+  })
+  return { root, wrapped: false }
+}
+
+function buildGroup(tokens, makeId) {
+  const create = token => {
+    const node = createImportedNode(token.text, makeId(token.index))
+    if (token.notes !== undefined) node.notes = token.notes
+    if (token.link) node.link = token.link
+    return node
+  }
+  const root = create(tokens[0])
+  const stack = [root]
   for (let index = 1; index < tokens.length; index += 1) {
-    const token = tokens[index]
-    const node = createImportedNode(token.text, makeId(index))
-    if (Math.max(0, token.depth) === 0) {
-      independentIndex += 1
-      node.icons = [`${FLOATING_PREFIX}${INDEPENDENT_IMPORT_GAP * independentIndex},${-INDEPENDENT_IMPORT_GAP}`]
-      root.children.push(node)
-      // 這張獨立圖成為目前段落的 root：後續縮排項目掛在它身上
-      stack.length = 0
-      stack[0] = node
-      continue
-    }
-    const depth = Math.max(1, Math.min(token.depth, stack.length))
+    const node = create(tokens[index])
+    const depth = Math.max(1, Math.min(tokens[index].depth, stack.length))
     stack[depth - 1].children.push(node)
     stack[depth] = node
     stack.length = depth + 1
   }
   return root
+}
+
+const tooManyNodes = limits => new ImportError(`節點超過 ${limits.nodes} 個，太大了，沒有匯入。請拆成幾個檔再匯入`)
+
+function checkLimits(root, limits) {
+  const nodes = [root]
+  const depths = [0]
+  for (let index = 0; index < nodes.length; index += 1) {
+    const { children } = nodes[index]
+    if (children.length && depths[index] >= limits.depth) throw new ImportError(`層數超過 ${limits.depth} 層，沒有匯入`)
+    for (const child of children) {
+      nodes.push(child)
+      depths.push(depths[index] + 1)
+    }
+    if (nodes.length > limits.nodes) throw tooManyNodes(limits)
+  }
 }
 
 function createImportedNode(text, id) {

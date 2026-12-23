@@ -1,7 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, protocol, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, shell } from 'electron'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+import { buildMenuTemplate } from './app-menu.mjs'
+import { createExportDownloadHandler } from './export-download.mjs'
 import { resolveStaticRoot } from './app-paths.mjs'
 import {
   BACKUP_INTERVAL_MS,
@@ -24,6 +26,7 @@ import {
   mergeLegacyMindflowEntries,
   readLegacyOriginEntries
 } from './legacy-storage.mjs'
+import { isPermissionAllowed } from './permissions.mjs'
 import {
   APP_HOST,
   APP_SCHEME,
@@ -246,9 +249,24 @@ function bindNavigationGuards(window) {
     if (['http:', 'https:'].includes(urlProtocol(url))) void shell.openExternal(url)
   })
 
+  // 匯出存檔：寫完（或寫失敗）才通知頁面
+  window.webContents.session.on?.('will-download', createExportDownloadHandler({
+    downloads: () => app.getPath('downloads'),
+    documents: () => app.getPath('documents'),
+    report: detail => {
+      if (window.isDestroyed()) return
+      void window.webContents.executeJavaScript(`window.dispatchEvent(new CustomEvent('mindflow:download-done', { detail: ${JSON.stringify(detail)} }))`).catch(error => console.error('MindFlow 下載結果通知失敗', error))
+    }
+  }))
+
   // 這個離線應用不需要任何裝置權限；一律拒絕，網頁分屏也拿不到定位或相機。
-  window.webContents.session.setPermissionRequestHandler((_webContents, _permission, callback) => {
-    callback(false)
+  window.webContents.session.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    callback(isPermissionAllowed({
+      permission,
+      requestingUrl: details?.requestingUrl,
+      isMainFrame: details?.isMainFrame,
+      isMainWindow: webContents === window.webContents
+    }))
   })
 }
 
@@ -280,6 +298,8 @@ async function launch() {
   })
   await protocol.handle(APP_SCHEME, createProtocolHandler({ root }))
 
+  Menu.setApplicationMenu(Menu.buildFromTemplate(buildMenuTemplate({ isPackaged: app.isPackaged })))
+
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 800,
@@ -295,6 +315,10 @@ async function launch() {
   })
 
   mainWindow.setMenuBarVisibility(false)
+  // Chromium 約 5 秒後才把存好的內容寫進磁碟；每秒催一次，程式突然被關掉才不會少掉剛打的字
+  const { session } = mainWindow.webContents
+  const flushing = setInterval(() => session.flushStorageData(), 1000)
+  mainWindow.on('closed', () => clearInterval(flushing))
   mainWindow.on('page-title-updated', event => event.preventDefault())
   bindNavigationGuards(mainWindow)
 

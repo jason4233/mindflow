@@ -6,8 +6,8 @@ import { dispatchGlobalShortcut, findShortcutBinding } from './keyboard.js'
 import { initializeExportDialog } from './exportdialog.js'
 import { strings } from '../strings.js'
 
-export function initializeToolbar({ doc, manager, onTitleChange, actions }) {
-  initializeExportDialog({ doc })
+export function initializeToolbar({ doc, manager, onTitleChange, actions, getPositions, prepareExport }) {
+  initializeExportDialog({ doc, getPositions, prepareExport })
   ensurePhaseCStyles()
   upgradeDeferredMenuEntries()
   const back = document.querySelector('#back-home')

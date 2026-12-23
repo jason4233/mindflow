@@ -5,6 +5,9 @@
 import { LAYOUTS } from './model.js'
 import { isLayoutName, normalizeLayoutName } from './layout.js'
 
+// 舊版存不進文件、只記在本機的佈局：讀回來的文件是退回的預設值 mindmap-both。
+const ONCE_UNSAVABLE = ['timeline-v']
+
 /** normalizeDoc 讀回文件時會保留下來的 layout 值（不在 LAYOUTS 裡的佈局存檔後會退回 mindmap-both）。 */
 export function persistedLayout(layout) {
   return LAYOUTS.includes(layout) ? layout : 'mindmap-both'
@@ -30,6 +33,6 @@ export function gammaLayoutOverride(state, docLayout) {
   if (typeof state.docLayout === 'string') {
     return state.docLayout === docLayout ? layout : null
   }
-  if (LAYOUTS.includes(layout)) return null
-  return docLayout === persistedLayout(layout) ? layout : null
+  if (LAYOUTS.includes(layout) && !ONCE_UNSAVABLE.includes(layout)) return null
+  return docLayout === 'mindmap-both' ? layout : null
 }

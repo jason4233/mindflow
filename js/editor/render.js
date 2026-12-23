@@ -1,7 +1,9 @@
 /**
  * 將 model + layout 座標冪等渲染為 SVG 連線、HTML 節點與可擴充 overlay。
  */
-import { buildMapRootLookup, collectMapRoots, countDescendants, getFloatingMeta, walkNodes } from './model.js'
+import { collectMapRoots, countDescendants, getFloatingMeta, walkNodes } from './model.js'
+import { rememberPositions } from './summary-geometry.js'
+import { iconStripSize } from './icon-strip.js'
 import { getLineAppearance, getNodeAppearance, getTheme } from './themes.js'
 import { strings } from '../strings.js'
 
@@ -13,6 +15,10 @@ export function registerOverlay(drawFn) {
   overlays.add(drawFn)
   return () => overlays.delete(drawFn)
 }
+
+// 量節點大小前要先把文字畫成畫面上的樣子（公式是畫出來的，不是那串代碼）
+let decorateText = () => {}
+export function registerTextDecorator(decorate) { decorateText = decorate }
 
 export function createMeasureFn(measureLayer, doc) {
   const probe = document.createElement('div')
@@ -29,11 +35,14 @@ export function createMeasureFn(measureLayer, doc) {
     probe.style.position = 'static'
     probe.style.width = 'max-content'
     probe.style.height = 'auto'
-    probe.style.maxWidth = '250px'
+    const icons = iconStripSize(node)
+    probe.style.maxWidth = `${250 + icons.w}px`
+    probe.style.paddingLeft = `${(Number(appearance.paddingX) || 0) + icons.w}px`
     setTextContent(text, node.text, appearance.richText)
+    decorateText(text)
     const rect = probe.getBoundingClientRect()
     let width = Math.ceil(rect.width)
-    let height = Math.ceil(rect.height)
+    let height = Math.max(Math.ceil(rect.height), icons.h ? icons.h + 4 : 0)
     if (appearance.shape === 'circle') width = height = Math.max(width, height, 48)
     if (appearance.shape === 'ellipse') width = Math.max(width, height * 1.65)
     if (appearance.shape === 'diamond') {
@@ -49,8 +58,8 @@ export function render(doc, positions, {
   nodesLayer,
   onToggleCollapse = () => {}
 }) {
+  rememberPositions(doc, positions)
   const activeTheme = getTheme(doc.themeId)
-  applyDocumentSpacing(positions, doc, doc.canvas)
   const previousPositions = readRenderedPositions(nodesLayer)
   const nodeLookup = new Map()
   const parentLookup = new Map()
@@ -136,8 +145,8 @@ function createNodeElement(node, depth, position, activeTheme, branchColor, onTo
   setTextContent(text, node.text, appearance.richText)
   element.append(text)
 
-  // 根節點永遠不顯示摺疊鈕；Ctrl+/ 仍可透過 action 切換其他層級。
-  if (depth > 0 && node.children.length > 0) {
+  // 電腦版根節點不顯示摺疊鈕（Ctrl+/ 仍可切換）；手機沒有鍵盤，中心主題也要有。
+  if ((depth > 0 || document.body.classList.contains('is-mobile-chrome')) && node.children.length > 0) {
     const control = document.createElement('button')
     control.type = 'button'
     control.className = `collapse-control${node.collapsed ? ' is-collapsed' : ''}`
@@ -269,7 +278,8 @@ export function getConnectionPath(parent, child, appearanceShape = 'curved', lay
   return pathData
 }
 
-function buildBranchLookup(root, activeTheme) {
+// 畫面與匯出共用的分支配色
+export function buildBranchLookup(root, activeTheme) {
   const palette = activeTheme.branchPalette
   const lookup = new Map()
   // 每張心智圖各自從 palette 頭開始配色：獨立心智圖是中心主題，
@@ -285,27 +295,6 @@ function buildBranchLookup(root, activeTheme) {
   return lookup
 }
 
-function applyDocumentSpacing(positions, doc, canvas) {
-  if (!positions.get(doc?.root?.id)) return
-  const horizontalScale = Math.max(0.72, Math.min(2.4, 1 + ((Number(canvas?.spacingH) || 30) - 30) / 50))
-  const verticalScale = Math.max(0.72, Math.min(2.4, 1 + ((Number(canvas?.spacingV) || 30) - 30) / 50))
-  if (horizontalScale === 1 && verticalScale === 1) return
-  // 每張圖各自以自己的 root 為中心縮放：獨立心智圖不會被主圖中心拉走。
-  const mapRoots = buildMapRootLookup(doc.root)
-  for (const [id, position] of positions) {
-    const mapRootId = mapRoots.get(id) || doc.root.id
-    if (id === mapRootId) continue
-    const mapRoot = positions.get(mapRootId)
-    if (!mapRoot) continue
-    const rootCenterX = mapRoot.x + mapRoot.w / 2
-    const rootCenterY = mapRoot.y + mapRoot.h / 2
-    const centerX = position.x + position.w / 2
-    const centerY = position.y + position.h / 2
-    position.x = rootCenterX + (centerX - rootCenterX) * horizontalScale - position.w / 2
-    position.y = rootCenterY + (centerY - rootCenterY) * verticalScale - position.h / 2
-  }
-}
-
 function readRenderedPositions(nodesLayer) {
   const result = new Map()
   for (const element of nodesLayer.querySelectorAll('.mind-node')) {
@@ -318,6 +307,9 @@ function readRenderedPositions(nodesLayer) {
 
 // 佈局過渡的收尾計時器：連續重繪時要先清掉舊的，否則過期計時器會提早拔掉新一輪過渡的 class
 let layoutTransitionTimer = null
+
+/** 節點滑到新位置要多久。 */
+export const LAYOUT_MOVE_MS = 320
 
 function animateLayoutChange(nodesLayer, svgLayer, movingNodes) {
   if (movingNodes.length === 0 || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
@@ -335,7 +327,7 @@ function animateLayoutChange(nodesLayer, svgLayer, movingNodes) {
     layoutTransitionTimer = null
     movingNodes.forEach(({ element }) => element.classList.remove('is-layout-moving'))
     svgLayer.classList.remove('is-layout-transitioning')
-  }, 320)
+  }, LAYOUT_MOVE_MS)
 }
 
 function setTextContent(element, plainText, richText) {
@@ -381,6 +373,13 @@ function strokeDasharray(value) {
   return ({ dotted: '2 5', dashed: '7 5', 'dash-dot': '10 4 2 4', 'long-dash': '14 6 3 6' })[value] || ''
 }
 
+// 畫面與匯出共用的浮水印單格（260×150 重複鋪滿）
+export function watermarkText(watermark) {
+  const angle = watermark.rotation === 'right' ? 24 : watermark.rotation === 'horizontal' ? 0 : -24
+  const opacity = Math.max(0, Math.min(1, watermark.opacity / 100))
+  return `<text x="130" y="75" dominant-baseline="middle" text-anchor="middle" transform="rotate(${angle} 130 75)" font-family="Segoe UI, sans-serif" font-size="${Number(watermark.size) || 18}" font-weight="600" fill="${escapeXml(watermark.color)}" fill-opacity="${opacity}">${escapeXml(watermark.text)}</text>`
+}
+
 function drawWatermark({ doc, canvas, theme }) {
   if (!canvas) return
   let layer = canvas.querySelector(':scope > .canvas-watermark')
@@ -392,9 +391,7 @@ function drawWatermark({ doc, canvas, theme }) {
   const watermark = doc.canvas?.watermark
   layer.hidden = !watermark?.enabled
   if (layer.hidden) return
-  const angle = watermark.rotation === 'right' ? 24 : watermark.rotation === 'horizontal' ? 0 : -24
-  const opacity = Math.max(0, Math.min(1, watermark.opacity / 100))
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150" viewBox="0 0 260 150"><text x="130" y="75" dominant-baseline="middle" text-anchor="middle" transform="rotate(${angle} 130 75)" font-family="Segoe UI, sans-serif" font-size="${watermark.size}" font-weight="600" fill="${escapeXml(watermark.color)}" fill-opacity="${opacity}">${escapeXml(watermark.text)}</text></svg>`
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="260" height="150" viewBox="0 0 260 150">${watermarkText(watermark)}</svg>`
   layer.style.backgroundImage = `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
 }
 
