@@ -543,7 +543,8 @@ function createNoteDrawer(ctx) {
   const settle = () => {
     if (!typed || drawer.hidden) return true
     save()
-    return !typed
+    // 節點不在了、框裡也清空了，就沒有東西會不見
+    return !typed || !(textarea.value.trim() || findNode(ctx.doc.root, nodeId))
   }
   const close = () => { settle(); drawer.hidden = true }
   ctx.settlers?.add(settle)

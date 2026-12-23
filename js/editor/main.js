@@ -864,8 +864,6 @@ window.addEventListener('beforeunload', () => saveNow(true))
 // 電腦版雙擊別的 .mindflow 檔：主程式換頁之前先來問這一張存好了沒（desktop/open-file.mjs）
 // 換頁之後框裡的字就沒了，所以比平常存檔嚴一點：收不進去的也不放行
 window.__mindflowFlushLocal = async () => {
-  // 浮水印的字這類欄位，離開焦點才算改完
-  if (document.activeElement?.matches?.('input, textarea')) document.activeElement.blur()
   const stored = await flushLocal()
   return stored.ok && !settleInputs() ? { ok: false, why: 'note' } : stored
 }

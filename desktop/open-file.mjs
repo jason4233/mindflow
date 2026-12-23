@@ -11,15 +11,26 @@ const STORE_TIMEOUT_MS = 5_000
 const LOAD_TIMEOUT_MS = 15_000
 // 頁面載完之後程式還要跑起來，匯入的功能才會掛上去
 const READY_TIMEOUT_MS = 10_000
-// 小視窗開著（插入連結、公式、同步設定）：裡面打的字還沒按確定，換頁就沒了，先不換。
+// 換頁之後框裡的字就沒了，按確定才算數的都先不換：小視窗（插入連結、公式、同步設定）、標了 data-draft 的格子。
 // 編輯器才有存檔的入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
-const FLUSH_SCRIPT = `document.querySelector('dialog[open]') ? { ok: false, why: 'dialog' } : window.__mindflowFlushLocal
-  ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } })
-  : { ok: !document.querySelector('.mind-node') }`
+const FLUSH_SCRIPT = `(async () => {
+  if (document.querySelector('dialog[open]')) return { ok: false, why: 'dialog' }
+  // 首頁改檔名、浮水印的字：離開焦點就會收下，等它收完。視窗不在最前面時瀏覽器不會送這兩個事件，自己補
+  const box = document.activeElement
+  if (box?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=file])')) {
+    const quiet = !document.hasFocus()
+    box.blur()
+    if (quiet) for (const type of ['change', 'blur']) box.dispatchEvent(new Event(type, { bubbles: type === 'change' }))
+    await new Promise(done => setTimeout(done, 100))
+  }
+  if ([...document.querySelectorAll('[data-draft]')].some(box => box.value && box.getClientRects().length)) return { ok: false, why: 'draft' }
+  return window.__mindflowFlushLocal ? window.__mindflowFlushLocal() : { ok: !document.querySelector('.mind-node') }
+})().catch(error => { console.error(error); return { ok: false } })`
 
 const WHY = {
   dialog: '有一個小視窗還開著。先按完或關掉它，再雙擊一次。',
-  note: '有一則備註還沒存進去：它的節點不在了，或正在演示。按「復原」把節點找回來、離開演示，或關掉備註，再雙擊一次。'
+  draft: '「取代為」或「版本名稱」那一格打了字，還沒按確定。先按完，或關掉那個面板，再雙擊一次。',
+  note: '有一則備註還沒存進去（它的節點不在了，或正在演示）。先離開演示，或把字複製起來、關掉備註，再雙擊一次。'
 }
 
 /** argv 第一個是執行檔本身；開關（-- 開頭）和其他東西一律不理。 */

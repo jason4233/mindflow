@@ -143,11 +143,11 @@ test('頁面沒有明確說存好了就不換頁；頁面已經當掉才直接�
   assert.deepEqual(crashed.log, [['load', HOME], ['open', '甲.mindflow']])
 })
 
-test('小視窗開著、備註收不進去都不換頁，而且講得出是哪一樣（拆開版外審 7-2、7-3）', async t => {
+test('小視窗開著、格子裡有草稿、備註收不進去都不換頁，而且講得出是哪一樣（拆開版外審 7-2、7-3、8-1、8-2）', async t => {
   const file = join(await folder(t), '甲.mindflow')
   await writeFile(file, '{}')
   // 真的把送進頁面的那段程式跑一次：小視窗開著就不會去問存檔
-  const ask = async (open, flush) => {
+  const ask = async (open, flush, { focused = null, front = true, drafts = [] } = {}) => {
     const contents = new EventEmitter()
     let script
     contents.getURL = () => HOME
@@ -156,7 +156,7 @@ test('小視窗開著、備註收不進去都不換頁，而且講得出是哪�
     opener.start()
     await opener.request(file)
     const page = flush ? { __mindflowFlushLocal: flush } : {}
-    const result = await new Function('window', 'document', `return ${script}`)(page, { querySelector: selector => (selector === 'dialog[open]' ? open : null) })
+    const result = await new Function('window', 'document', `return ${script}`)(page, { activeElement: focused, hasFocus: () => front, querySelector: selector => (selector === 'dialog[open]' ? open : null), querySelectorAll: () => drafts })
     return result
   }
   let asked = 0
@@ -166,7 +166,17 @@ test('小視窗開著、備註收不進去都不換頁，而且講得出是哪�
   assert.equal(asked, 0)
   assert.deepEqual(await ask(null, stored), { ok: true })
   assert.deepEqual(await ask(null, null), { ok: true })
-  for (const [why, said] of [['dialog', /小視窗還開著/u], ['note', /備註還沒存進去/u], ['別的', /還沒存好/u]]) {
+  // 首頁正在改檔名：先離開焦點讓它收下
+  const box = () => { const sent = []; return { sent, matches: () => true, blur: () => sent.push('離開'), dispatchEvent: event => sent.push(event.type) } }
+  const [near, far] = [box(), box()]
+  await ask(null, null, { focused: near })
+  await ask(null, null, { focused: far, front: false })
+  assert.deepEqual([near.sent, far.sent], [['離開'], ['離開', 'change', 'blur']])
+  const draft = (value, shown) => ({ value, getClientRects: () => (shown ? [{}] : []) })
+  assert.deepEqual(await ask(null, stored, { drafts: [draft('', true), draft('新字', true)] }), { ok: false, why: 'draft' })
+  assert.deepEqual(await ask(null, stored, { drafts: [draft('', true), draft('面板關著', false)] }), { ok: true })
+  assert.deepEqual(await ask(null, () => { throw new Error('壞了') }), { ok: false })
+  for (const [why, said] of [['dialog', /小視窗還開著/u], ['draft', /取代為.*版本名稱/u], ['note', /備註還沒存進去/u], ['別的', /還沒存好/u]]) {
     const app = fakeApp({ flush: { ok: false, why } })
     app.opener.start()
     await app.opener.request(file)

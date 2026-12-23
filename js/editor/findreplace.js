@@ -279,7 +279,7 @@ function createPanel() {
       <button type="button" data-find-close aria-label="關閉">×</button>
     </div>
     <div class="find-row">
-      <input data-replace-query type="text" placeholder="取代為" aria-label="取代為">
+      <input data-replace-query data-draft type="text" placeholder="取代為" aria-label="取代為">
       <button type="button" data-replace-current data-needs-match>取代</button>
       <button type="button" data-replace-all data-needs-match>全部取代</button>
     </div>

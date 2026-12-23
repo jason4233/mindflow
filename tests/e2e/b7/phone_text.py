@@ -82,9 +82,14 @@ def main():
             if not page.locator(NODE + '.is-editing').count():
                 edit()
             page.wait_for_timeout(700)  # touch.js 在點兩下後 500ms 內本來就擋原生 dblclick
-            selected = page.evaluate(f"""() => {{ const t = document.querySelector('{TEXT}'); getSelection().collapse(t.firstChild, 1)
+            page.keyboard.press('End')
+            page.keyboard.insert_text(' 乙丙')
+            selected = page.evaluate(f"""() => {{ const t = document.querySelector('{TEXT}'); getSelection().setBaseAndExtent(t.firstChild, 0, t.firstChild, 1)
               t.dispatchEvent(new MouseEvent('dblclick', {{ bubbles: true, cancelable: true }})); return String(getSelection()) }}""")
-            check('editing_double_tap_does_not_reselect_all', selected == '', repr(selected))
+            check('editing_double_tap_keeps_the_word', selected == '甲', repr(selected))
+            page.keyboard.press('Enter')
+            page.wait_for_timeout(700)
+            edit()
             got = page.evaluate(PRESS, [TEXT, 'mouse'])
             check('mouse_right_click_while_editing_unchanged', got == {'blocked': True, 'menu': True}, got)
 
@@ -105,7 +110,7 @@ def main():
             page.evaluate("async () => (await import('/js/editor/actions.js')).runAction('undo')")
             page.wait_for_timeout(500)
             text = page.evaluate(f"document.querySelector('{TEXT}').innerText")
-            check('one_undo_returns_to_before_paste', text.strip() == '甲', repr(text))
+            check('one_undo_returns_to_before_paste', text.strip() == '甲 乙丙', repr(text))
             check('no_page_errors', not errors, errors)
             browser.close()
     finally:
