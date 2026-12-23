@@ -602,6 +602,8 @@ let liveSaveTimer = null
 let liveSaveDeadline = 0
 // storage 目前是否留著與 canonical 不同的 live 快照（見 saveNow 的說明）
 let liveSnapshotPersisted = false
+// 取消掉的那一份已經用原文蓋回去了，只是目錄或版本紀錄還沒寫成
+let originalPutBack = false
 
 function scheduleLiveSave() {
   const now = Date.now()
@@ -654,7 +656,7 @@ function settleInputs() {
 async function flushLocal() {
   saveNow(true)
   // 按 Esc 取消之後要把原文蓋回去：蓋不回去（空間滿）時 dirty 是 false，儲存區裡卻還是取消掉的那一份
-  return { ok: !saveBlocked && !dirty && !liveSnapshotPersisted }
+  return { ok: !saveBlocked && !dirty && (!liveSnapshotPersisted || originalPutBack) }
 }
 
 function saveNow(force = false) {
@@ -685,7 +687,10 @@ function saveNow(force = false) {
   try {
     // 先記下「storage 可能已含 live 快照」再寫：部分寫入（文件本體已寫、index 才失敗）
     // 時仍要成立，否則之後的取消／改回原狀不會觸發寫回，幽靈內容會留在 storage。
-    if (restoreLiveEdit) liveSnapshotPersisted = true
+    if (restoreLiveEdit) {
+      liveSnapshotPersisted = true
+      originalPutBack = false
+    }
     const stamp = saveDocument(doc, { expectedUpdatedAt: lastSavedUpdatedAt })
     if (stamp === false) {
       // 文件已被永久刪除（別台經同步刪除，或本機另一個視窗）：存不回去，dirty 會一直是 true、返回鍵也永遠不放行。
@@ -709,8 +714,7 @@ function saveNow(force = false) {
     // 否則下一次存檔會與自己剛寫入的版本衝突、把使用者鎖在衝突橫幅裡
     if (error?.appliedUpdatedAt) {
       lastSavedUpdatedAt = error.appliedUpdatedAt
-      // 內容已經是現在這一份了（只有目錄或版本紀錄沒寫成），不算還留著取消掉的字
-      if (!restoreLiveEdit) liveSnapshotPersisted = false
+      originalPutBack = !restoreLiveEdit
     }
     if (error?.name === 'MindflowSaveConflictError') {
       // 另一個視窗已寫入較新版本：停止自動存檔，讓使用者決定，不做任何靜默覆蓋

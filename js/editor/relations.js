@@ -168,10 +168,11 @@ export function initializeRelations(ctx) {
     const input = document.createElement('textarea')
     input.className = 'feature-inline-editor relation-editor'
     input.rows = 1
-    input.value = relation.label || ''
+    // 原本就有的換行（匯進來的）整個拿掉，跟以前的單行輸入框一樣
+    input.value = (relation.label || '').replace(/[\r\n]/gu, '')
     input.placeholder = '關聯說明'
     document.body.append(input)
-    const text = () => input.value.replace(/[\r\n]+/gu, ' ')
+    const text = () => input.value.replace(/\r\n?|\n/gu, ' ')
     const place = () => {
       const current = document.querySelector(`[data-relation-label="${cssEscape(relationId)}"]`)
       if (!current) return
@@ -195,7 +196,6 @@ export function initializeRelations(ctx) {
       unfollow()
       window.visualViewport?.removeEventListener('resize', place)
       input.remove()
-      // 裡面有換行的（別家匯進來的）第一次打開會換成空格，跟以前一樣算一次修改；以前是整個拿掉、兩行黏在一起
       if (commit && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
     }
     input.addEventListener('keydown', event => {

@@ -495,8 +495,6 @@ function cubicBezier(x1, y1, x2, y2) {
 }
 
 function setTextContent(element, plainText, richText) {
-  // 墊的那個看不見的字元，跟他自己貼的長得一樣：在這裡標清楚，打字時才知道要不要拿掉（edit.js）
-  element.toggleAttribute('data-padded', !plainText)
   if (!richText) {
     element.textContent = plainText || '\u200b'
     return

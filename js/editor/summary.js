@@ -146,10 +146,11 @@ export function initializeSummaries(ctx) {
     const input = document.createElement('textarea')
     input.className = 'feature-inline-editor summary-editor'
     input.rows = 1
-    input.value = summary.text
+    // 原本就有的換行（匯進來的）整個拿掉，跟以前的單行輸入框一樣
+    input.value = String(summary.text ?? '').replace(/[\r\n]/gu, '')
     document.body.append(input)
     // 概要只有一行：貼進來的換行當空格
-    const text = () => input.value.replace(/[\r\n]+/gu, ' ')
+    const text = () => input.value.replace(/\r\n?|\n/gu, ' ')
     const labelElement = () => document.querySelector(`[data-summary-node="${cssEscape(id)}"]`)
     ctx.featureState.editingSummary = id
     const place = () => {
@@ -188,7 +189,6 @@ export function initializeSummaries(ctx) {
         current.textContent = summary.text || '概要'
       }
       input.remove()
-      // 裡面有換行的（別家匯進來的）第一次打開會換成空格，跟以前一樣算一次修改；以前是整個拿掉、兩行黏在一起
       if (commit && value !== summary.text) ctx.manager.execute(updateSummaryCommand(ctx.doc, id, { text: value }, '編輯概要文字'))
     }
     input.addEventListener('keydown', event => {

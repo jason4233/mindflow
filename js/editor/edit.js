@@ -60,9 +60,8 @@ export class EditController {
     const nodeElement = this.nodesLayer.querySelector(`[data-node-id="${CSS.escape(id)}"]`)
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
-    const padded = isPadded(textElement)
     const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
-    const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML, padded }
+    const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML }
     armed.compositionStart = () => this.promoteArmed()
     armed.beforeInput = event => this.handleArmedBeforeInput(event)
     armed.blur = () => queueMicrotask(() => {
@@ -111,8 +110,6 @@ export class EditController {
     if (type === 'insertText' && (event.data === ' ' || event.data === '\u3000')) {
       event.preventDefault()
       this.promoteArmed()
-      if (this.session) this.takePadOff()
-      if (this.session?.pad) this.session.pad = 'before'
       if (this.session) placeCaret(this.session.textElement, false)
       return
     }
@@ -134,7 +131,6 @@ export class EditController {
       textElement: armed.textElement,
       original: armed.original,
       originalHtml: armed.originalHtml,
-      padded: armed.padded,
       finishing: false,
       lastRange: null,
       pendingStyle: {},
@@ -148,8 +144,7 @@ export class EditController {
   }
 
   attachSessionListeners() {
-    const { session } = this
-    const { textElement } = session
+    const { textElement } = this.session
     const keydown = event => this.handleEditingKeydown(event)
     const blur = event => {
       if (this.toolbar?.contains(event.relatedTarget)) return
@@ -159,30 +154,14 @@ export class EditController {
       })
     }
     const selectionChange = () => this.captureRange()
-    const liveChange = () => {
-      // 選到節點直接打的：整個選著，第一次輸入就把墊的那個換掉了
-      if (session.padded) Object.assign(session, { padded: false, originalHtml: '' })
-      if (typeof this.onLiveChange === 'function') this.onLiveChange()
-    }
+    const liveChange = () => { if (typeof this.onLiveChange === 'function') this.onLiveChange() }
     this.session.keydown = keydown
     this.session.blur = blur
     this.session.selectionChange = selectionChange
     this.session.liveChange = liveChange
-    // 手機貼上自己算一步復原：先記下貼上前打好的字，收下時分兩步寫
-    const paste = event => {
-      if (window.matchMedia('(pointer: coarse)').matches && event.clipboardData?.getData('text/plain')) {
-        const before = readSession(session)
-        if (before.changed) (session.checkpoints ||= []).push(before)
-      }
-      pasteAsText(event)
-    }
-    this.session.paste = paste
     textElement.addEventListener('keydown', keydown)
-    textElement.addEventListener('paste', paste)
+    textElement.addEventListener('paste', pasteAsText)
     textElement.addEventListener('blur', blur)
-    const padInput = () => this.padInput()
-    this.session.padInput = padInput
-    textElement.addEventListener('beforeinput', padInput)
     textElement.addEventListener('input', liveChange)
     textElement.addEventListener('compositionend', liveChange)
     document.addEventListener('selectionchange', selectionChange)
@@ -197,7 +176,6 @@ export class EditController {
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
 
-    const padded = isPadded(textElement)
     const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
     this.session = {
       id,
@@ -205,7 +183,6 @@ export class EditController {
       textElement,
       original,
       originalHtml: textElement.innerHTML,
-      padded,
       finishing: false,
       lastRange: null,
       pendingStyle: {},
@@ -214,11 +191,7 @@ export class EditController {
     nodeElement.classList.add('is-editing')
     textElement.contentEditable = 'true'
     textElement.spellcheck = false
-    this.takePadOff()
-    if (initialText !== null) {
-      textElement.textContent = initialText
-      this.session.pad = ''
-    }
+    if (initialText !== null) textElement.textContent = initialText
     // 手機上讓畫布平移帶過去就好，瀏覽器自己捲動會把整個畫面推歪
     textElement.focus({ preventScroll: document.body.classList.contains('is-mobile-chrome') })
     placeCaret(textElement, initialText === null)
@@ -232,8 +205,11 @@ export class EditController {
   keepSoFar() {
     const { id, textElement } = this.session
     const picked = selectedLetters(textElement)
-    if (!this.start(id)) return
-    if (!picked || !selectLetters(this.session.textElement, picked)) placeCaret(this.session.textElement, false)
+    // start() 會整格選著。整格就這一個詞、點在沒有字的地方、找不回那個詞的時候就停在這裡，跟以前一樣
+    if (!this.start(id) || !picked) return
+    const solid = text => text.replace(/[\s\u200b]/gu, '')
+    const word = solid(picked.text)
+    if (word && word !== solid(this.session.textElement.textContent)) selectLetters(this.session.textElement, picked)
     this.captureRange()
   }
 
@@ -242,39 +218,9 @@ export class EditController {
     // 預備中的節點直接升格：不重新聚焦，緊接著的輸入法組字才不會被打斷
     if (this.armed?.id === id && this.armed.textElement.isConnected) this.promoteArmed()
     else if (!this.start(id)) return false
-    this.takePadOff()
-    if (this.session.pad) this.session.pad = 'before'
     placeCaret(this.session.textElement, false)
     this.captureRange()
     return true
-  }
-
-  // 空節點畫面上墊著一個看不見的字元：開始打字就先拿掉，之後框裡有什麼都是他自己的。
-  // 選到節點、還沒打的時候不能動（輸入法正要接手），那時候整個選著，第一個字自己會換掉它。
-  takePadOff() {
-    if (!this.session.padded) return
-    this.session.textElement.textContent = ''
-    // 以前墊的那個字會一直留著，刪掉它也算一次輸入、存檔會重新計時。字不留了，計時照舊：
-    // pad 記著它還在的話，是整個選著（picked）、在游標前面（before）還是後面（after）
-    Object.assign(this.session, { padded: false, originalHtml: '', pad: 'picked' })
-  }
-
-  padKey(key) {
-    const { session } = this
-    if (!session?.pad) return
-    if (/^(?:ArrowRight|ArrowDown|End)$/u.test(key)) session.pad = 'before'
-    if (/^(?:ArrowLeft|ArrowUp|Home)$/u.test(key)) session.pad = 'after'
-    if (session.textElement.textContent || !(key === 'Backspace' ? session.pad !== 'after' : key === 'Delete' && session.pad !== 'before')) return
-    session.pad = ''
-    this.onLiveChange?.()
-  }
-
-  // 打進去的字換掉了整格：墊的那個也一起被換掉
-  padInput() {
-    const { session } = this
-    if (!session.pad) return
-    const text = session.textElement.textContent
-    if (text ? letters(String(window.getSelection())).length === letters(text).length : session.pad === 'picked') session.pad = ''
   }
 
   handleEditingKeydown(event) {
@@ -282,7 +228,6 @@ export class EditController {
       event.stopPropagation()
       return
     }
-    this.padKey(event.key)
     const shortcut = findShortcutBinding(event)
     // 這些 action 會重繪節點層；先結束編輯，避免 renderAll 拔掉 contenteditable
     // 後留下 detached session，造成文字延遲回寫與鍵盤失效。
@@ -315,23 +260,30 @@ export class EditController {
   // 自動存檔不該有這種副作用（雙擊空白畫布新建節點時會在 500ms 後失去游標）。
   getLiveEdit() {
     if (!this.session || this.session.finishing) return null
-    return readSession(this.session)
+    const { id, textElement, original, originalHtml } = this.session
+    const text = normalizeEditableText(readText(textElement))
+    // richText 必須跟著走：render 只要 richText 非空就優先畫它，
+    // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
+    // 無 DOM 環境（純函數單元測試）只回 plain text。
+    if (typeof document === 'undefined' || typeof textElement.innerHTML !== 'string') {
+      return { id, text, richText: null, changed: text !== original }
+    }
+    const richHtml = normalizeRichHtml(textElement.innerHTML)
+    const richText = hasRichFormatting(richHtml) ? richHtml : null
+    const richChanged = richHtml !== normalizeRichHtml(originalHtml)
+    return { id, text, richText, changed: text !== original || richChanged }
   }
 
   commit() {
     if (!this.session || this.session.finishing) return false
     this.onBeforeCommit?.()
     this.session.finishing = true
-    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
-    // 沒改就離開也照樣寫回去：存檔的時間、復原的步數、留的歷史版本都跟以前一模一樣
-    const next = readSessionText(this.session)
+    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata } = this.session
+    const next = normalizeEditableText(readText(textElement))
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
     const richText = hasRichFormatting(richHtml) ? richHtml : null
-    // 分步寫的只要有一步改到文件就算收下：最後一步可能跟前一步一樣（貼上又刪掉）
-    let stepped = false
-    for (const step of checkpoints) stepped = runAction('commitTextEdit', { id, text: step.text, richText: step.richText }) !== false || stepped
     const committed = runAction('commitTextEdit', {
       id,
       text: next,
@@ -341,7 +293,7 @@ export class EditController {
       pendingMetadata
     })
     // 保留舊注入點供獨立使用 EditController 的呼叫端；主編輯器由 batch action 接管。
-    if (committed === false && !stepped && next !== original && typeof this.onCommit === 'function') this.onCommit(id, next)
+    if (committed === false && next !== original && typeof this.onCommit === 'function') this.onCommit(id, next)
     return true
   }
 
@@ -360,16 +312,14 @@ export class EditController {
     const session = this.session
     if (!session) return
     session.textElement.removeEventListener('keydown', session.keydown)
-    session.textElement.removeEventListener('paste', session.paste)
+    session.textElement.removeEventListener('paste', pasteAsText)
     session.textElement.removeEventListener('blur', session.blur)
     if (session.liveChange) {
-      session.textElement.removeEventListener('beforeinput', session.padInput)
       session.textElement.removeEventListener('input', session.liveChange)
       session.textElement.removeEventListener('compositionend', session.liveChange)
     }
     document.removeEventListener('selectionchange', session.selectionChange)
     session.textElement.contentEditable = 'false'
-    if (!session.textElement.textContent && session.textElement.hasAttribute?.('data-padded')) session.textElement.textContent = '\u200b'
     session.nodeElement.classList.remove('is-editing')
     if (this.toolbar) this.toolbar.hidden = true
     this.session = null
@@ -385,21 +335,21 @@ export class EditController {
     this.toolbar.querySelectorAll('[data-text-align]').forEach(button => button.addEventListener('click', () => {
       const alignment = button.dataset.textAlign
       this.restoreRange()
-      this.format(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[alignment])
+      document.execCommand(({ left: 'justifyLeft', center: 'justifyCenter', right: 'justifyRight' })[alignment], false)
       if (this.session) this.session.pendingMetadata.align = alignment
       this.refocus()
     }))
 
     this.toolbar.querySelector('#text-font-family')?.addEventListener('change', event => {
       this.restoreRange()
-      this.format('fontName', event.target.value)
+      document.execCommand('fontName', false, event.target.value)
       if (this.session) this.session.pendingStyle.fontFamily = event.target.value
       this.refocus()
     })
     this.toolbar.querySelector('#text-font-size')?.addEventListener('change', event => {
       const size = Number(event.target.value)
       this.restoreRange()
-      this.format('fontSize', fontSizeCommandValue(size))
+      document.execCommand('fontSize', false, fontSizeCommandValue(size))
       if (this.session) this.session.pendingStyle.fontSize = size
       this.refocus()
     })
@@ -413,17 +363,6 @@ export class EditController {
       runAction('formatPainter')
       this.refocus()
     })
-  }
-
-  // 空的一格先選格式再打字：把墊的那個字放回來選著，格式套在它上面，打的字會換掉它、留著格式
-  format(command, value) {
-    const { session } = this
-    if (session?.pad === 'picked' && !session.textElement.textContent) {
-      session.textElement.textContent = '\u200b'
-      placeCaret(session.textElement, true)
-      session.pad = ''
-    }
-    document.execCommand(command, false, value)
   }
 
   bindNativeColor(selector, command) {
@@ -440,7 +379,7 @@ export class EditController {
     const apply = event => {
       if (!this.session) return false
       this.restoreRange()
-      this.format(command, event.target.value)
+      document.execCommand(command, false, event.target.value)
       this.captureRange()
       this.refocus()
       return true
@@ -460,7 +399,7 @@ export class EditController {
   executeTextCommand(command) {
     if (!this.session) return false
     this.restoreRange()
-    this.format(command)
+    document.execCommand(command, false)
     this.captureRange()
     this.updateToolbarState()
     this.refocus()
@@ -522,30 +461,6 @@ export class EditController {
   get isArmed() {
     return Boolean(this.armed)
   }
-}
-
-/** 真的是空的、畫面上墊著一個看不見的字元（render.js 標的；他自己貼的同一種字元不算）。 */
-const isPadded = element => Boolean(element.hasAttribute?.('data-padded')) && element.textContent === '\u200b'
-
-/** 進行中那次編輯畫面上的字。 */
-// 空的一格寫的是以前墊著的那個字，跟以前存的一樣
-function readSessionText({ textElement, pad }) {
-  return pad && !textElement.textContent ? '\u200b' : normalizeEditableText(readText(textElement))
-}
-
-function readSession(session) {
-  const { id, textElement, original, originalHtml } = session
-  const text = readSessionText(session)
-  // richText 必須跟著走：render 只要 richText 非空就優先畫它，
-  // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
-  // 無 DOM 環境（純函數單元測試）只回 plain text。
-  if (typeof document === 'undefined' || typeof textElement.innerHTML !== 'string') {
-    return { id, text, richText: null, changed: text !== original }
-  }
-  const richHtml = normalizeRichHtml(textElement.innerHTML)
-  const richText = hasRichFormatting(richHtml) ? richHtml : null
-  const richChanged = richHtml !== normalizeRichHtml(originalHtml)
-  return { id, text, richText, changed: text !== original || richChanged }
 }
 
 // 公式是一整塊畫好的內容：讀文字時換回它的代碼，不然會散成一行一個字
@@ -619,7 +534,7 @@ function selectedLetters(element) {
   return { before: around('before'), after: around('after'), text: letters(range.toString()) }
 }
 
-// 從頭數到那裡；前面有剛畫成公式的，字數對不上，就從尾巴往回數。兩邊都對不上回 false（游標放最後）。
+// 從頭數到那裡；前面有剛畫成公式的，字數對不上，就從尾巴往回數。兩邊都對不上就不動。
 function selectLetters(element, { before, after, text }) {
   const spots = []
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
@@ -627,17 +542,14 @@ function selectLetters(element, { before, after, text }) {
     for (let offset = 0; offset < node.data.length; offset += 1) if (letters(node.data[offset])) spots.push([node, offset])
   }
   const start = [before, spots.length - after - text.length].find(at => at >= 0 && spots.slice(at, at + text.length).map(([node, offset]) => node.data[offset]).join('') === text)
-  const range = document.createRange()
-  if (start === undefined || (!text && !spots[start - 1])) return false
-  // 點在空白的地方只有游標：放回同一個字後面
+  if (start === undefined) return
   const [last, offset] = spots[start + text.length - 1]
-  if (text) range.setStart(...spots[start])
-  else range.setStart(last, offset + 1)
+  const range = document.createRange()
+  range.setStart(...spots[start])
   range.setEnd(last, offset + 1)
   const selection = window.getSelection()
   selection.removeAllRanges()
   selection.addRange(range)
-  return true
 }
 
 function placeCaret(element, selectAll) {

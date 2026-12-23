@@ -3,7 +3,7 @@
 用法：python tools/guard.py --browsers 1 --timeout 900 -- python <樹>/tests/e2e/b8/during.py <截圖資料夾> <before|after> [名稱片段]
 自己開 tools/serve.mjs（埠 20224，可用 B8_PORT 換）、自己關。
 """
-import contextlib, os, subprocess, sys, time, traceback, urllib.request
+import contextlib, json, os, subprocess, sys, time, traceback, urllib.request
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -361,9 +361,9 @@ def replace_word(p, label):
 
 
 def untouched(p, label):
-    """12：沒改字就離開：看得到的字都不變。空的一格存成墊著的那個字、結尾的換行收掉、標籤裡的換行變空格，都跟線上版同一套
+    """12：沒改字就離開：看得到的字都不變。空的一格存成墊著的那個字、結尾的換行收掉、標籤裡的換行拿掉，都跟線上版同一套
     （外審 5 輪的結論：這裡只要跟線上版走不同的路，存檔的時間點就會不一樣）"""
-    seen = lambda d: {k: ' '.join((v or '').replace('\u200b', '').split()) for k, v in d.items()}
+    seen = lambda d: {k: ''.join((v or '').replace('\u200b', '').split()) for k, v in d.items()}
     reload_with(p, RELATE)
     before = document(p)
     for name, node_id in (('empty', 'w'), ('newline', 'a2'), ('plain', 'b')):
@@ -380,7 +380,7 @@ def untouched(p, label):
 
 
 def paste_undo(p, label):
-    """13：手機先打字再貼上，復原一次只退掉貼上的"""
+    """13：手機先打字再貼上：都收下，復原一次退回打字之前（跟線上版一樣）"""
     p.edit('b')
     p.page.keyboard.insert_text('APRE')
     p.page.evaluate("""() => { const data = new DataTransfer(); data.setData('text/plain', 'PASTED')
@@ -389,9 +389,7 @@ def paste_undo(p, label):
     p.page.keyboard.press('Enter')
     check(f'{label}_committed', (p.saved('b') or '').endswith('APREPASTED'), repr(p.saved('b')))
     p.act('undo')
-    check(f'{label}_undo_only_paste', p.saved('b') == 'APRE', repr(p.saved('b')))
-    p.act('undo')
-    check(f'{label}_undo_again_original', p.saved('b') == '乙', repr(p.saved('b')))
+    check(f'{label}_undo_original', p.saved('b') == '乙', repr(p.saved('b')))
 
 
 def write_failure(p, label):
@@ -492,7 +490,7 @@ def paste_then_delete(p, label):
 
 
 def zero_width_space(p, label):
-    """r2-3：空節點只拿掉墊著的那一個佔位字元，自己貼進來的留著"""
+    """r2-3：自己貼進來的看不見字元一個都不少。墊著的那個跟線上版一樣留在原來的地方（拿掉的話，存檔的時間點就對不齊）"""
     for name, collapse in (('replace', None), ('caret_end', 'End'), ('caret_start', 'Home')):
         reload_with(p, TAILED)
         p.edit('w')
@@ -505,7 +503,7 @@ def zero_width_space(p, label):
             p.page.evaluate(PASTE, 'a\u200bb')
         p.wait(200)
         p.page.keyboard.press('Enter')
-        check(f'{label}_{name}', p.saved('w') == 'a\u200bb', repr(p.saved('w')))
+        check(f'{label}_{name}', p.saved('w') == {'End': '\u200ba\u200bb', 'Home': 'a\u200bb\u200b', None: 'a\u200bb'}[collapse], repr(p.saved('w')))
 
 
 FILL = """left => { // 把儲存空間塞到只剩 left 個字
@@ -531,7 +529,7 @@ def only_zero_width(p, label):
 
 
 def zero_width_again(p, label):
-    """丙版複審 5：內容本來就只有一個看不見的字元（他自己貼的），再接著打，那個字元還在；真的空的節點不能多出來"""
+    """丙版複審 5：內容本來就只有一個看不見的字元（他自己貼的），再接著打，那個字元還在；真的空的節點看起來就是打的那個字"""
     reload_with(p, """async () => { const s = await import('/js/store.js'); const d = s.loadDocument('doc')
       d.root.children.find(n => n.id === 'b').text = '\\u200b'; d.root.children.find(n => n.id === 'w').text = ''
       s.saveDocument(d); await s.flushStorage?.() }""")
@@ -545,7 +543,7 @@ def zero_width_again(p, label):
     p.page.keyboard.press('End')
     p.page.keyboard.insert_text('y')
     p.page.keyboard.press('Enter')
-    check(f'{label}_no_extra', p.saved('w') == 'y', repr(p.saved('w')))
+    check(f'{label}_seen_right', p.saved('w').replace('\u200b', '') == 'y', repr(p.saved('w')))
 
 
 def zero_width_into_empty(p, label):
@@ -873,6 +871,22 @@ def double_click_keeps(p, label):
         p.page.clock.resume()
 
 
+def double_click_whole(p, label):
+    """拆開版外審 6-3：整格就一個詞時，點兩下選的是整格，連墊著的那個看不見的字一起換掉"""
+    for stored in ('', '\u200b'):
+        reload_with(p, "async () => { const s = await import('/js/store.js'); const d = s.loadDocument('doc'); d.root.children.find(n => n.id === 'w').text = %s; s.saveDocument(d); await s.flushStorage?.() }" % json.dumps(stored))
+        p.edit('w')
+        p.page.keyboard.press('End')
+        p.page.keyboard.insert_text('K')
+        p.wait(100)
+        at = p.box('.is-editing .mind-node__text')
+        p.page.mouse.dblclick(at['x'] + at['width'] / 2, at['y'] + at['height'] / 2)
+        p.page.keyboard.insert_text('K')
+        p.page.keyboard.press('Enter')
+        p.wait(900)
+        check(f'{label}_{"stored" if stored else "empty"}', p.saved('w') == 'K', repr(p.saved('w')))
+
+
 def padding_drag(p, label):
     """r2-4：打字中的節點從內距按下滑到別的節點，不能搬節點"""
     shape = "async () => { const s = await import('/js/store.js'); const walk = n => [n.id, n.children.map(walk)]; return JSON.stringify(walk(s.loadDocument('doc').root)) }"
@@ -893,7 +907,7 @@ def padding_drag(p, label):
 
 
 CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
-         (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
+         (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (double_click_whole, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
 def main():
