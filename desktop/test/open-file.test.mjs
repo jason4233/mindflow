@@ -42,13 +42,14 @@ test('讀檔：太大、找不到、是資料夾都講清楚；上限跟匯入�
 function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0, crashed = false, busy = false, answer = 0, closeAfter = '' } = {}) {
   const log = []
   let closed = false
+  let said = ''
   const contents = new EventEmitter()
   contents.isDestroyed = () => false
   contents.isCrashed = () => crashed
   contents.getURL = () => url
   contents.executeJavaScript = async script => {
     if (script.includes('.inline-rename')) { if (busy instanceof Error) throw busy; if (closeAfter === '問頁面') closed = true; return busy }
-    if (script.includes('__mindflowFlushLocal')) { log.push('flush'); if (flush instanceof Error) throw flush; return flush }
+    if (script.includes('__mindflowFlushLocal')) { log.push('flush'); if (closeAfter === '存檔') closed = true; if (flush instanceof Error) throw flush; return flush }
     return new Function('window', `return ${script}`)(page)
   }
   // 頁面載完之後過一會兒，匯入的功能才掛上去
@@ -64,11 +65,12 @@ function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true 
   const window = { isDestroyed: () => false, webContents: contents, loadURL: async next => { url = next; log.push(['load', next]) } }
   const dialog = { showMessageBox: async (_window, options) => {
     log.push([options.type === 'question' ? 'ask' : 'tell', options.message])
+    said = options.detail
     if (closeAfter === '問他') closed = true
     return { response: options.type === 'question' ? answer : 0 }
   } }
   const opener = createFileOpener({ getWindow: () => (closed ? null : window), homeUrl: HOME, dialog, timeoutMs: 200 })
-  return { log, opener, setUrl: next => { url = next } }
+  return { log, opener, said: () => said, setUrl: next => { url = next } }
 }
 
 test('開機完成前先排著；開時先存好、回首頁、再匯入', async t => {
@@ -122,6 +124,12 @@ test('目前的圖存不進去就不換；壞檔講出匯入給的原因；讀�
   stuck.opener.start()
   await stuck.opener.request(file)
   assert.deepEqual(stuck.log, [['ask', '要打開「甲.mindflow」嗎？'], 'flush', ['tell', '「甲.mindflow」先沒有打開']])
+  assert.match(stuck.said(), /還沒存好/u)
+  // 頁面一直沒有回答：不能說「圖還沒存好」，首頁根本沒有圖
+  const silent = fakeApp({ url: HOME, flush: new Promise(() => {}) })
+  silent.opener.start()
+  await silent.opener.request(file)
+  assert.match(silent.said(), /沒有回應/u)
   const broken = fakeApp({ url: HOME, result: { ok: false, message: '檔案壞掉了' } })
   broken.opener.start()
   await broken.opener.request(file)
@@ -161,6 +169,8 @@ test('正在看圖、首頁有東西開著都先問；按「先不要」什麼�
   // 問完之後、他按了之後，視窗已經在關：什麼都不做
   assert.deepEqual(await run({ url: HOME, busy: true, closeAfter: '問頁面' }), [])
   assert.deepEqual(await run({ closeAfter: '問他' }), [asked])
+  assert.deepEqual(await run({ closeAfter: '存檔' }), [asked, 'flush'])
+  assert.deepEqual(await run({ closeAfter: '存檔', flush: { ok: false } }), [asked, 'flush'])
   // 頁面一直不回答：不會卡住，也先問他
   assert.deepEqual(await run({ url: HOME, busy: new Promise(() => {}), answer: 1 }), [asked])
   // 問不出頁面在做什麼，也先問他

@@ -746,10 +746,13 @@ function initializeImportEntry() {
     // 匯入完就換頁，從這裡開始打的字留不住，先不收
     document.body.inert = true
     document.activeElement?.blur()
-    window.addEventListener('pagehide', () => { document.body.inert = false }, { once: true })
+    const release = () => { document.body.inert = false }
+    window.addEventListener('pagehide', release, { once: true })
+    // 萬一沒有換成頁，首頁不能一直鎖著
+    window.setTimeout(release, 15_000)
     const message = await importFile(new File([text], name))
     if (!message) return { ok: true }
-    document.body.inert = false
+    release()
     return { ok: false, message }
   }
   input.addEventListener('change', () => {

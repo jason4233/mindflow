@@ -70,7 +70,11 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
   let ready
   let chain = new Promise(done => { ready = done })
 
-  const tell = (window, message, detail = '') => dialog.showMessageBox(window, { type: 'warning', title: 'MindFlow', message, detail, noLink: true })
+  // 每等一次，視窗都可能已經開始關：之後什麼都不做、也不跳視窗
+  const closing = window => getWindow() !== window || window.isDestroyed()
+  const tell = async (window, message, detail = '') => {
+    if (!closing(window)) await dialog.showMessageBox(window, { type: 'warning', title: 'MindFlow', message, detail, noLink: true })
+  }
 
   async function ask(window, name) {
     const { response } = await dialog.showMessageBox(window, {
@@ -86,19 +90,19 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
     if (!window || window.isDestroyed()) return
     const file = await readMindflowFile(path)
     if (file.error) return void await tell(window, file.error)
-    // 每等一次，視窗都可能已經開始關
-    const closing = () => getWindow() !== window || window.isDestroyed()
     // 頁面已經當掉就沒有東西可以等
     const crashed = Boolean(window.webContents.isCrashed?.())
     const away = window.webContents.getURL().split(/[?#]/u)[0] !== homeUrl
     const busy = !crashed && (away || await askPage(window, HOME_BUSY_SCRIPT, timeoutMs, true))
-    if (closing() || (busy && !await ask(window, file.name)) || closing()) return
+    if (closing(window) || (busy && !await ask(window, file.name)) || closing(window)) return
     // 目前開著的圖先存好（含打到一半的字）；沒有明確說存好了，就留在原地
-    if (!crashed && (await askPage(window, FLUSH_SCRIPT, timeoutMs, null))?.ok !== true) {
-      return void await tell(window, `「${file.name}」先沒有打開`, '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。')
+    const stored = crashed ? { ok: true } : await askPage(window, FLUSH_SCRIPT, timeoutMs, null)
+    if (stored?.ok !== true) {
+      return void await tell(window, `「${file.name}」先沒有打開`, stored ? '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。' : '畫面沒有回應，可能還在忙。等它能動了，再雙擊一次。')
     }
-    if (closing()) return
+    if (closing(window)) return
     if (away || busy) await window.loadURL(homeUrl)
+    if (closing(window)) return
     const next = waitForLoad(window.webContents)
     const input = JSON.stringify(JSON.stringify({ name: file.name, text: file.text }))
     const result = await window.webContents
@@ -121,7 +125,7 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
       chain = chain.then(() => open(path)).catch(async error => {
         console.error('MindFlow 打開檔案失敗', error)
         const window = getWindow()
-        if (window && !window.isDestroyed()) await tell(window, `「${basename(path)}」沒有打開`, '檔案沒有被動到，請再雙擊一次。')
+        if (window) await tell(window, `「${basename(path)}」沒有打開`, '檔案沒有被動到，請再雙擊一次。')
       }).catch(() => { /* 視窗正在關 */ })
       return chain
     }
