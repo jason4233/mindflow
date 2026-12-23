@@ -2,7 +2,9 @@
  * contenteditable 編輯生命週期與文字浮動工具列：Enter 確認、Esc 還原、Shift+Enter 換行。
  */
 import { runAction } from './actions.js'
+import { isImeKey } from '../ime.js'
 import { dispatchGlobalShortcut, findShortcutBinding } from './keyboard.js'
+import { placeNextToNode } from './toolbar-placement.js'
 
 const COMMIT_BEFORE_GLOBAL_ACTIONS = new Set([
   'duplicate',
@@ -17,6 +19,7 @@ export function shouldCommitBeforeGlobalAction(action) {
 
 export class EditController {
   constructor({ nodesLayer, onCommit, onLiveChange = null, onSessionEnd = null }) {
+    this.onSessionStart = null
     this.nodesLayer = nodesLayer
     this.onCommit = onCommit
     // 輸入時通知外層排存檔：改成「存檔不結束編輯」之後，
@@ -48,7 +51,7 @@ export class EditController {
     const nodeElement = this.nodesLayer.querySelector(`[data-node-id="${CSS.escape(id)}"]`)
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
-    const original = textElement.textContent === '\u200b' ? '' : textElement.innerText
+    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
     const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML }
     armed.compositionStart = () => this.promoteArmed()
     armed.beforeInput = event => this.handleArmedBeforeInput(event)
@@ -95,7 +98,7 @@ export class EditController {
       return
     }
     // 空白鍵（含 Shift+Space）＝「進入編輯、游標放尾端」，不能拿一個空白取代原文
-    if (type === 'insertText' && event.data === ' ') {
+    if (type === 'insertText' && (event.data === ' ' || event.data === '\u3000')) {
       event.preventDefault()
       this.promoteArmed()
       if (this.session) placeCaret(this.session.textElement, false)
@@ -137,7 +140,8 @@ export class EditController {
     const blur = event => {
       if (this.toolbar?.contains(event.relatedTarget)) return
       queueMicrotask(() => {
-        if (this.session && !this.toolbar?.contains(document.activeElement)) this.commit()
+        // 焦點馬上又回到同一格（打字中換行時為了收掉組字）不算離開
+        if (this.session && document.activeElement !== this.session.textElement && !this.toolbar?.contains(document.activeElement)) this.commit()
       })
     }
     const selectionChange = () => this.captureRange()
@@ -154,13 +158,15 @@ export class EditController {
   }
 
   start(id, initialText = null) {
+    // 正在看大圖：手機快速點兩下圖片，第一下已經打開看圖，第二下不能再進編輯
+    if (document.querySelector('dialog.image-viewer[open]')) return false
     if (this.session) this.commit()
     this.disarm()
     const nodeElement = this.nodesLayer.querySelector(`[data-node-id="${CSS.escape(id)}"]`)
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
 
-    const original = textElement.textContent === '\u200b' ? '' : textElement.innerText
+    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
     this.session = {
       id,
       nodeElement,
@@ -176,7 +182,8 @@ export class EditController {
     textElement.contentEditable = 'true'
     textElement.spellcheck = false
     if (initialText !== null) textElement.textContent = initialText
-    textElement.focus()
+    // 手機上讓畫布平移帶過去就好，瀏覽器自己捲動會把整個畫面推歪
+    textElement.focus({ preventScroll: document.body.classList.contains('is-mobile-chrome') })
     placeCaret(textElement, initialText === null)
     this.captureRange()
     this.showToolbar(nodeElement)
@@ -184,7 +191,21 @@ export class EditController {
     return true
   }
 
+  // 鍵盤進編輯（空白鍵、T 鈕）：保留原文，游標放最後。雙擊仍走 start()＝全選。
+  startAtEnd(id) {
+    // 預備中的節點直接升格：不重新聚焦，緊接著的輸入法組字才不會被打斷
+    if (this.armed?.id === id && this.armed.textElement.isConnected) this.promoteArmed()
+    else if (!this.start(id)) return false
+    placeCaret(this.session.textElement, false)
+    this.captureRange()
+    return true
+  }
+
   handleEditingKeydown(event) {
+    if (isImeKey(event)) {
+      event.stopPropagation()
+      return
+    }
     const shortcut = findShortcutBinding(event)
     // 這些 action 會重繪節點層；先結束編輯，避免 renderAll 拔掉 contenteditable
     // 後留下 detached session，造成文字延遲回寫與鍵盤失效。
@@ -194,7 +215,13 @@ export class EditController {
       return
     }
     event.stopPropagation()
-    if (event.key === 'Escape') {
+    if ((event.key === 'Tab' || event.key === 'Insert') && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      // 收下這段字再建節點；不攔的話焦點會跳到字型下拉，接著打的字全部不見
+      event.preventDefault()
+      const { id } = this.session
+      this.commit()
+      runAction('insertFromEdit', event.shiftKey ? 'insertParent' : 'insertChild', id)
+    } else if (event.key === 'Escape') {
       event.preventDefault()
       this.cancel()
     } else if (event.key === 'Enter' && !event.shiftKey) {
@@ -212,7 +239,7 @@ export class EditController {
   getLiveEdit() {
     if (!this.session || this.session.finishing) return null
     const { id, textElement, original, originalHtml } = this.session
-    const text = normalizeEditableText(textElement.innerText)
+    const text = normalizeEditableText(readText(textElement))
     // richText 必須跟著走：render 只要 richText 非空就優先畫它，
     // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
     // 無 DOM 環境（純函數單元測試）只回 plain text。
@@ -229,7 +256,7 @@ export class EditController {
     if (!this.session || this.session.finishing) return false
     this.session.finishing = true
     const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata } = this.session
-    const next = normalizeEditableText(textElement.innerText)
+    const next = normalizeEditableText(readText(textElement))
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
@@ -377,19 +404,23 @@ export class EditController {
   }
 
   showToolbar(nodeElement) {
+    this.onSessionStart?.()
     if (!this.toolbar) return
     this.toolbar.hidden = false
     this.updateToolbarState()
-    requestAnimationFrame(() => {
-      if (!this.session) return
-      const canvas = this.nodesLayer.closest('.canvas')
-      const nodeRect = nodeElement.getBoundingClientRect()
-      const canvasRect = canvas.getBoundingClientRect()
-      const width = this.toolbar.offsetWidth
-      const left = Math.max(8, Math.min(canvas.clientWidth - width - 8, nodeRect.left - canvasRect.left + nodeRect.width / 2 - width / 2))
-      const top = Math.max(64, nodeRect.top - canvasRect.top - this.toolbar.offsetHeight - 10)
-      this.toolbar.style.left = `${left}px`
-      this.toolbar.style.top = `${top}px`
+    this.toolbarNode = nodeElement
+    this.positionToolbar()
+  }
+
+  // 工具列不可蓋住正在編輯的節點、中心主題與旁邊的節點；平移縮放或打字後重新擺。
+  // 同一畫格內叫幾次都只算一次。
+  positionToolbar() {
+    if (this.toolbarFrame) return
+    this.toolbarFrame = requestAnimationFrame(() => {
+      this.toolbarFrame = 0
+      const nodeElement = this.toolbarNode
+      if (!this.toolbar || this.toolbar.hidden || !this.session || !nodeElement?.isConnected) return
+      placeNextToNode(this.toolbar, nodeElement, this.nodesLayer)
     })
   }
 
@@ -407,6 +438,23 @@ export class EditController {
   }
 }
 
+// 公式是一整塊畫好的內容：讀文字時換回它的代碼，不然會散成一行一個字
+function readText(element) {
+  if (!element.querySelector?.('[data-formula-token]')) return element.innerText
+  const copy = tokenized(element.cloneNode(true))
+  // innerText 要在畫面上才分得出換行
+  copy.style.cssText += ';position:absolute;opacity:0;pointer-events:none'
+  element.parentElement.append(copy)
+  const text = copy.innerText
+  copy.remove()
+  return text
+}
+
+function tokenized(root) {
+  for (const host of root.querySelectorAll('[data-formula-token]')) host.replaceWith(host.dataset.formulaToken)
+  return root
+}
+
 function normalizeEditableText(text) {
   return String(text).replace(/\r/g, '').replace(/\n$/, '')
 }
@@ -414,6 +462,7 @@ function normalizeEditableText(text) {
 function normalizeRichHtml(html) {
   const template = document.createElement('template')
   template.innerHTML = String(html || '')
+  tokenized(template.content)
   for (const font of Array.from(template.content.querySelectorAll('font'))) {
     const span = document.createElement('span')
     if (font.color) span.style.color = font.color

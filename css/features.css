@@ -13,13 +13,37 @@
 .relation-hitarea {
   fill: none;
   stroke: transparent;
-  stroke-width: 16;
+  /* 畫面上固定線兩側各 8px，縮小畫布時一樣點得到。 */
+  stroke-width: calc(16px / var(--zoom, 1));
   pointer-events: stroke;
   cursor: pointer;
 }
 
 .relation-overlay.is-selected .relation-path {
   filter: drop-shadow(0 0 3px rgb(241 126 46 / 55%));
+}
+
+/* 控制點與端點要在節點之上，只有圓點本身接收指標。 */
+.relation-handles-layer {
+  position: absolute;
+  z-index: 10;
+  top: 0;
+  left: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.drag-ghost__count {
+  position: absolute;
+  top: -10px;
+  right: -10px;
+  min-width: 20px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: #fff;
+  background: #f17e2e;
+  font: 700 12px/16px "Segoe UI", sans-serif;
+  text-align: center;
 }
 
 .relation-guide {
@@ -440,6 +464,8 @@
 .feature-popover kbd,
 .context-menu kbd,
 .more-menu kbd { color: #94a3b8; font: 10px/1.2 "Segoe UI", sans-serif; }
+/* 手機沒有這些鍵 */
+.is-mobile-chrome :is(.feature-popover, .context-menu, .more-menu) button:not(.has-submenu) > kbd { display: none; }
 .context-menu { width: 250px; }
 .context-menu button { grid-template-columns: 1fr auto; }
 .context-menu hr { height: 1px; margin: 5px 4px; border: 0; background: #edf0f4; }
@@ -945,3 +971,106 @@ body.is-focus-mode .canvas { cursor: default; }
   .sync-enable-row i::after { transition: none; }
   .sync-status-dot[data-state='syncing'] { animation: none; }
 }
+
+/* === 第 2 批 B：手機選單、面板、按鈕大小 === */
+[data-mobile-extra] { display: none !important; }
+body.is-mobile-chrome [data-mobile-extra] { display: grid !important; }
+body.is-mobile-chrome .context-menu { max-height: calc(100dvh - 16px); overflow-y: auto; overscroll-behavior: contain; }
+body.is-mobile-chrome .context-menu button { min-height: 44px; flex: none; }
+body.is-mobile-chrome .context-menu .context-submenu { position: static; grid-column: 1 / -1; width: 100%; min-width: 0; box-shadow: none; }
+body.is-mobile-chrome .context-menu button.has-submenu:not(.is-open) > .context-submenu { display: none; }
+body.is-mobile-chrome .context-menu button.has-submenu.is-open > .context-submenu { display: block; }
+body.is-mobile-chrome .insert-menu { max-height: calc(100dvh - 92px - env(safe-area-inset-bottom, 0px)); overflow-y: auto; overscroll-behavior: contain; }
+body.is-mobile-chrome .insert-menu button { min-height: 44px; }
+body.is-mobile-chrome .viewmode-menu button { min-height: 44px; }
+
+/* 面板蓋過底部工具列，底邊跟著鍵盤走，按鈕一直按得到 */
+body.is-mobile-chrome .feature-drawer {
+  z-index: 85;
+  top: calc(env(safe-area-inset-top, 0px) + 4px);
+  bottom: calc(max(var(--mobile-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) + 4px);
+  grid-template-rows: auto minmax(44px, 1fr) auto;
+  padding: 10px 14px;
+}
+body.is-mobile-chrome .feature-drawer header { margin-bottom: 6px; }
+body.is-mobile-chrome .feature-drawer textarea { min-height: 0; height: 100%; }
+
+.mode-hint {
+  position: fixed;
+  z-index: 75;
+  top: calc(env(safe-area-inset-top, 0px) + 58px);
+  left: 50%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: max-content;
+  max-width: calc(100vw - 16px);
+  padding: 4px 4px 4px 14px;
+  border-radius: 12px;
+  color: #fff;
+  background: rgb(37 48 68 / 94%);
+  font: 600 13px/1.35 "Segoe UI", "Noto Sans TC", sans-serif;
+  transform: translateX(-50%);
+}
+.mode-hint[hidden], body.is-presentation-mode .mode-hint { display: none; }
+.mode-hint button { min-width: 56px; min-height: 44px; border: 0; border-radius: 9px; color: #253044; background: #fff; font: inherit; }
+body.is-multiselect :is(.touch-node-actions, .node-toolbar) { display: none !important; }
+
+/* 可點的地方至少 44×44 */
+body.is-mobile-chrome .editor-toolbar .icon-button { width: 44px; height: 44px; flex: none; }
+body.is-mobile-chrome #more-button { padding: 0; letter-spacing: 0; line-height: 1; white-space: nowrap; text-align: center; }
+body.is-mobile-chrome .document-title { min-height: 44px; }
+body.is-mobile-chrome .feature-drawer header button,
+body.is-mobile-chrome .feature-drawer footer button,
+body.is-mobile-chrome .feature-dialog button { min-width: 44px; min-height: 44px; }
+body.is-mobile-chrome .sidepanel :is(button, select, summary, input:not([type="checkbox"]):not([type="radio"])) { min-width: 44px; min-height: 44px; }
+body.is-mobile-chrome .sidepanel label:has(input[type="checkbox"], input[type="radio"]) { min-height: 44px; }
+body.is-mobile-chrome .more-menu .more-toggle { min-height: 48px; }
+body.is-mobile-chrome .presentation-menu.is-bar button { min-width: 56px; min-height: 44px; }
+body.is-mobile-chrome .presentation-progress button { position: relative; }
+body.is-mobile-chrome .presentation-progress button::after { content: ""; position: absolute; top: 50%; left: 50%; width: 44px; height: 44px; transform: translate(-50%, -50%); }
+body.is-mobile-chrome .zoom-controls :is(.zoom-button, .zoom-display) { min-width: 44px; height: 44px; }
+body.is-mobile-chrome .viewmode-button { min-height: 44px; }
+html body.is-mobile-chrome .viewmode-control,
+html body.is-mobile-chrome .editor-shell[data-view-mode="split"] .viewmode-control { bottom: calc(env(safe-area-inset-bottom, 0px) + 136px); }
+body.is-multiselect .mobile-more-sheet { display: none !important; }
+
+/* 6A：圖示在節點框內、點圖示的選單、尋找結果清單 */
+.node-icon-strip { top: 50%; bottom: auto; transform: translateY(-50%); pointer-events: none; }
+.node-icon-strip [data-icon-token] { pointer-events: auto; cursor: pointer; }
+.icon-menu { position: fixed; z-index: 1200; width: 224px; box-sizing: border-box; padding: 6px; border: 1px solid #e1e7ef; border-radius: 10px; background: #fff; box-shadow: 0 14px 36px rgb(15 23 42 / 19%); }
+.icon-menu[hidden] { display: none; }
+.icon-menu button { border: 0; border-radius: 6px; color: #334155; background: transparent; cursor: pointer; font-size: 16px; }
+.icon-menu button:hover, .icon-menu button:focus-visible { background: #fff3ea; }
+.icon-menu__grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 2px; }
+.icon-menu .icon-menu__grid button { display: grid; grid-template-columns: 1fr; place-items: center; padding: 4px; min-height: 32px; }
+.icon-menu .icon-menu__grid button.is-active { background: #fde4d0; }
+.icon-menu .icon-menu__remove { display: block; width: 100%; min-height: 34px; margin-top: 4px; padding: 6px 9px; color: #dc2626; font-size: 13px; text-align: left; }
+body.is-mobile-chrome .icon-menu { width: 288px; }
+body.is-mobile-chrome .icon-menu button { min-height: 44px; }
+.relation-arrow { pointer-events: none; }
+.find-results { max-height: min(40vh, 320px); margin: 6px 0 0; padding: 0; overflow-y: auto; list-style: none; }
+.find-results[hidden] { display: none; }
+.find-results button { width: 100%; height: auto; min-height: 30px; padding: 5px 8px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; cursor: pointer; }
+.find-results button:hover, .find-results button.is-current { background: rgb(241 126 46 / 16%); }
+.find-results mark { background: none; color: #e8671a; font-weight: 700; }
+.find-results small { opacity: 0.65; }
+.find-empty { padding: 6px 8px; opacity: 0.6; }
+body.is-mobile-chrome .find-results { max-height: 26vh; }
+body.is-mobile-chrome .find-results button { min-height: 44px; }
+.drop-slot { position: fixed; z-index: 1000; box-sizing: border-box; border: 2px solid #f17e2e; border-radius: 3px; background: rgb(241 126 46 / 25%); pointer-events: none; }
+.drop-slot[hidden] { display: none; }
+.drop-link { position: fixed; z-index: 999; inset: 0; width: 100vw; height: 100vh; pointer-events: none; }
+.drop-link path { fill: none; stroke: #f17e2e; stroke-width: 2; stroke-dasharray: 5 4; }
+/* 6A：節點右鍵選單變長了，矮的視窗把列收緊，整張放得下 */
+@media (max-height: 760px) {
+  body:not(.is-mobile-chrome) .context-menu button { min-height: 28px; padding-top: 3px; padding-bottom: 3px; }
+  body:not(.is-mobile-chrome) .context-menu hr { margin: 2px 4px; }
+}
+/* 6B 樣式版型 */
+.editor-toolbar .style-panel-button { width: auto; min-width: 44px; padding: 0 8px; font-size: 13px; white-space: nowrap; }
+.style-panel-button.is-active { color: var(--editor-orange, #f17e2e); }
+body.is-mobile-chrome .editor-toolbar .style-panel-button { display: none; }
+.text-align-row { display: flex; gap: 4px; }
+.text-align-row button { padding: 4px 10px; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
+.painter-hint { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 60; padding: 8px 16px; border-radius: 999px; background: #1f2937; color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; }

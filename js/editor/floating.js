@@ -5,6 +5,7 @@ import { registerAction } from './actions.js'
 import { moveNode, setStyle } from './commands.js'
 import { FLOATING_PREFIX, buildMapContext, createId, createNode, findNode, findNodeContext, getFloatingMeta, structuredCloneSafe } from './model.js'
 import { registerOverlay } from './render.js'
+import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 
 export { getFloatingMeta }
 
@@ -74,16 +75,20 @@ export function updateFloatingPositionCommand(doc, nodeId, point) {
   }
 }
 
-export function attachFloatingNodeCommand(doc, nodeId, parentId, index) {
-  const delegate = moveNode(doc, nodeId, parentId, index)
+export function attachFloatingNodeCommand(doc, nodeId, parentId, index, side = null) {
+  const delegate = moveNode(doc, nodeId, parentId, index, side)
   let previousIcons = null
+  let previousSide
   return {
     description: '將懸浮節點掛回樹',
     do: () => {
       const node = findNode(doc.root, nodeId)
       if (!node || !getFloatingMeta(node)) return false
-      if (previousIcons === null) previousIcons = structuredCloneSafe(node.icons)
-      if (delegate.do() === false) return false
+      if (previousIcons === null) [previousIcons, previousSide] = [structuredCloneSafe(node.icons), node.side]
+      // 懸浮節點本來就記在中心主題底下，搬到中心主題只要拿掉座標、記住是哪一邊
+      if (parentId === doc.root.id && index === undefined) {
+        if (doc.layout === 'mindmap-both' && side) node.side = side
+      } else if (delegate.do() === false) return false
       const current = findNode(doc.root, nodeId)
       current.icons = current.icons.filter(icon => !icon.startsWith(FLOATING_PREFIX))
       return true
@@ -91,7 +96,7 @@ export function attachFloatingNodeCommand(doc, nodeId, parentId, index) {
     undo: () => {
       delegate.undo()
       const node = findNode(doc.root, nodeId)
-      if (node && previousIcons !== null) node.icons = structuredCloneSafe(previousIcons)
+      if (node && previousIcons !== null) [node.icons, node.side] = [structuredCloneSafe(previousIcons), previousSide]
     }
   }
 }
@@ -118,11 +123,19 @@ export function initializeFloatingFeatures(ctx) {
   registerAction('formatPainter', () => {
     const source = findNode(ctx.doc.root, ctx.selection.primaryId)
     if (!source) { ctx.notify('請先選取格式來源節點'); return false }
-    ctx.featureState.formatPainter = { sourceId: source.id, style: structuredCloneSafe(source.style) }
+    ctx.featureState.formatPainter = { sourceId: source.id, style: structuredCloneSafe(source.style), sticky: false }
     ctx.elements.canvas.classList.add('is-format-painting')
     document.querySelector('#format-painter-button')?.classList.add('is-active')
-    ctx.notify('格式刷已啟用，請點選一個目標節點')
+    showPainterHint('格式刷：點一個節點套用（雙擊格式刷鈕可連續刷），Esc 取消')
     return true
+  })
+
+  // 雙擊格式刷鈕＝連續刷，直到按 Esc
+  globalThis.document?.querySelector('#format-painter-button')?.addEventListener('dblclick', () => {
+    const painter = ctx.featureState.formatPainter
+    if (!painter) return
+    painter.sticky = true
+    showPainterHint('格式刷連續模式：點節點套用，按 Esc 結束')
   })
 
   ctx.elements.nodesLayer.addEventListener('click', event => {
@@ -132,8 +145,11 @@ export function initializeFloatingFeatures(ctx) {
     event.preventDefault()
     event.stopImmediatePropagation()
     const targetId = element.dataset.nodeId
-    clearPainter(ctx)
-    if (targetId === painter.sourceId) { ctx.notify('格式刷已取消'); return }
+    if (!painter.sticky) clearPainter(ctx)
+    if (targetId === painter.sourceId) {
+      if (!painter.sticky) ctx.notify('格式刷已取消')
+      return
+    }
     if (ctx.manager.execute(setStyle(ctx.doc, [targetId], painter.style))) {
       ctx.selection.set([targetId])
       ctx.notify('格式已套用')
@@ -243,20 +259,32 @@ function beginFloatingDrag(event, ctx, nodeId, element, meta) {
     // 也不會覆蓋 relation-label 既有的 transform 屬性。
     for (const overlay of followers.overlays) overlay.style.transform = `translate(${dx}px, ${dy}px)`
   }
-  const end = endEvent => {
-    if (endEvent.pointerId !== pointerId) return
+  const detach = () => {
+    disposeEscape()
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
     window.removeEventListener('pointercancel', end)
+  }
+  const disposeEscape = cancelOnEscape(() => {
+    detach()
+    swallowNextClick({ released: false })
+    ctx.renderAll()
+  })
+  const end = endEvent => {
+    if (endEvent.pointerId !== pointerId) return
+    detach()
     element.classList.remove('is-floating-dragging')
     for (const edge of followers.edges) edge.removeAttribute('transform')
     for (const overlay of followers.overlays) overlay.style.transform = ''
-    if (!moved) { ctx.renderAll(); return }
+    // 手勢被系統或第二指打斷：還原，不寫入。
+    if (!moved || endEvent.type === 'pointercancel') { ctx.renderAll(); return }
     element.style.pointerEvents = 'none'
     const target = document.elementsFromPoint(endEvent.clientX, endEvent.clientY).find(candidate => candidate.classList?.contains('mind-node') && candidate.dataset.nodeId !== nodeId)
     element.style.pointerEvents = ''
     if (target && !getFloatingMeta(findNode(ctx.doc.root, target.dataset.nodeId))) {
-      const command = attachFloatingNodeCommand(ctx.doc, nodeId, target.dataset.nodeId)
+      const box = target.getBoundingClientRect()
+      const side = endEvent.clientX < box.left + box.width / 2 ? 'left' : 'right'
+      const command = attachFloatingNodeCommand(ctx.doc, nodeId, target.dataset.nodeId, undefined, side)
       if (ctx.manager.execute(command)) ctx.notify('懸浮節點已掛回樹')
       else ctx.renderAll()
       return
@@ -272,6 +300,18 @@ function clearPainter(ctx) {
   ctx.featureState.formatPainter = null
   ctx.elements.canvas.classList.remove('is-format-painting')
   document.querySelector('#format-painter-button')?.classList.remove('is-active')
+  document.querySelector('.painter-hint')?.remove()
+}
+
+function showPainterHint(text) {
+  let hint = document.querySelector('.painter-hint')
+  if (!hint) {
+    hint = document.createElement('div')
+    hint.className = 'painter-hint'
+    hint.setAttribute('role', 'status')
+    document.body.append(hint)
+  }
+  hint.textContent = text
 }
 
 function finite(value, fallback) {

@@ -4,7 +4,8 @@
 import { registerAction } from './actions.js'
 import { buildMapContext, createId, findNode, findNodeContext, getFloatingMeta, structuredCloneSafe } from './model.js'
 import { registerOverlay } from './render.js'
-import { centerX, centerY, getSummaryNodes, getVisualSiblings, normalizeSummaryAnchors, summaryGeometry } from './summary-geometry.js'
+import { centerX, centerY, getSummaryNodes, getVisualSiblings, normalizeSummaryAnchors, renderedPositions, summaryGeometry } from './summary-geometry.js'
+import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 
 export { getSummaryNodes, summaryGeometry }
 
@@ -34,8 +35,9 @@ export function getSummaryRange(root, selectedIds, layoutName = 'mindmap-both', 
   }
 }
 
-export function createSummaryCommand(doc, selectedIds, overrides = {}, positions = null) {
+export function createSummaryCommand(doc, selectedIds, overrides = {}, positions = renderedPositions(doc)) {
   const range = getSummaryRange(doc.root, selectedIds, doc.layout, positions)
+  const outside = range ? keepOutside(doc, range, positions) : null
   const summary = range ? {
     id: overrides.id || createId('summary'),
     ...range,
@@ -52,17 +54,35 @@ export function createSummaryCommand(doc, selectedIds, overrides = {}, positions
       if (doc.summaries.some(item => item.id === summary.id)) return false
       if (index === null) index = doc.summaries.length
       doc.summaries.splice(Math.min(index, doc.summaries.length), 0, structuredCloneSafe(summary))
+      outside.apply()
       return true
     },
     undo: () => {
+      outside.revert()
       const current = doc.summaries?.findIndex(item => item.id === summary?.id) ?? -1
       if (current >= 0) doc.summaries.splice(current, 1)
     }
   }
 }
 
+/**
+ * 平衡心智圖沒指定左右的節點由排版分配。使用者隔著它框（它畫在另一側）＝它不在這條概要裡：
+ * 記下它現在那一側，不然起點到終點會把它一起拉過來。
+ */
+function keepOutside(doc, { parentId, startNodeId, endNodeId }, positions = renderedPositions(doc)) {
+  const siblings = findNode(doc.root, parentId).children
+  const [from, to] = [startNodeId, endNodeId].map(id => siblings.findIndex(node => node.id === id)).sort((a, b) => a - b)
+  const at = id => positions?.get(id)
+  const skipped = siblings.slice(from + 1, to)
+    .filter(node => !node.side && !getFloatingMeta(node) && at(node.id)?.connector === 'mindmap-both' && at(node.id).side !== at(startNodeId)?.side)
+    .map(node => ({ id: node.id, side: at(node.id).side }))
+  const mark = sideOf => skipped.forEach(item => { const node = findNode(doc.root, item.id); if (node) node.side = sideOf(item) })
+  return { apply: () => mark(item => item.side), revert: () => mark(() => null) }
+}
+
 export function updateSummaryCommand(doc, summaryId, patch, description = '調整概要', positions = null) {
   let previous = null
+  let outside = null
   const next = structuredCloneSafe(patch || {})
   return {
     description,
@@ -72,13 +92,15 @@ export function updateSummaryCommand(doc, summaryId, patch, description = '調�
       const candidate = { ...structuredCloneSafe(summary), ...structuredCloneSafe(next) }
       const parent = findNode(doc.root, candidate.parentId)
       if (!parent || parent.children.length === 0) return false
-      const anchors = normalizeSummaryAnchors(candidate, parent, doc.layout, positions)
+      const anchors = normalizeSummaryAnchors(candidate, parent, doc.layout, positions || renderedPositions(doc))
       if (!anchors) return false
       Object.assign(candidate, anchors)
       delete candidate.startIndex
       delete candidate.endIndex
       if (JSON.stringify(summary) === JSON.stringify(candidate)) return false
       if (!previous) previous = structuredCloneSafe(summary)
+      outside ??= keepOutside(doc, candidate, positions || undefined)
+      outside.apply()
       Object.assign(summary, candidate)
       delete summary.startIndex
       delete summary.endIndex
@@ -87,6 +109,7 @@ export function updateSummaryCommand(doc, summaryId, patch, description = '調�
     undo: () => {
       const index = doc.summaries?.findIndex(item => item.id === summaryId) ?? -1
       if (index >= 0 && previous) doc.summaries[index] = structuredCloneSafe(previous)
+      outside?.revert()
     }
   }
 }
@@ -156,6 +179,7 @@ export function initializeSummaries(ctx) {
     }
     if (!ctx.manager.execute(command)) return false
     selectSummary(command.summary.id)
+    editSummary(command.summary.id)
     return true
   })
 }
@@ -215,17 +239,31 @@ function beginBoundaryDrag(event, summary, parent, edge, geometry, ctx, control)
   const attribute = vertical ? 'cy' : 'cx'
   const along = position => vertical ? centerY(position) : centerX(position)
   let latest = Number(control.getAttribute(attribute))
+  // 只是點一下（或手抖幾個像素）不改範圍
+  let moved = false
   const move = moveEvent => {
     if (moveEvent.pointerId !== pointerId) return
+    moved ||= Math.hypot(moveEvent.clientX - event.clientX, moveEvent.clientY - event.clientY) >= 3
+    if (!moved) return
     const world = ctx.viewport.screenToWorld(moveEvent.clientX, moveEvent.clientY)
     latest = vertical ? world.y : world.x
     control.setAttribute(attribute, latest)
   }
-  const end = endEvent => {
-    if (endEvent.pointerId !== pointerId) return
+  const detach = () => {
+    disposeEscape()
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
     window.removeEventListener('pointercancel', end)
+  }
+  const disposeEscape = cancelOnEscape(() => {
+    detach()
+    swallowNextClick({ released: false })
+    ctx.renderAll()
+  })
+  const end = endEvent => {
+    if (endEvent.pointerId !== pointerId) return
+    detach()
+    if (endEvent.type === 'pointercancel' || !moved) { ctx.renderAll(); return }
     // 同級順序、起訖與最近節點都以畫面位置為準（魚骨圖陣列與畫面相反）
     const positions = ctx.getPositions()
     const covered = getSummaryNodes(summary, parent, ctx.doc.layout, positions)

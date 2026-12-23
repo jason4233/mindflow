@@ -1,11 +1,12 @@
-import { runAction } from './actions.js'
-
 const DEFAULT_MIN_ZOOM = 0.2
 const DEFAULT_MAX_ZOOM = 4
 const DEFAULT_TAP_DISTANCE = 10
-const DEFAULT_LONG_PRESS_MS = 520
+// 按住這麼久之後：移動手指＝搬節點，直接放開＝開選單。
+const DEFAULT_LONG_PRESS_MS = 450
 const DEFAULT_DOUBLE_TAP_MS = 350
 const DEFAULT_DOUBLE_TAP_DISTANCE = 24
+// 自己會拖的控制點
+const DRAG_HANDLES = '.relation-control, .relation-endpoint, .summary-boundary'
 
 export function initTouchGestures(ctx) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {}
@@ -22,36 +23,46 @@ export function initTouchGestures(ctx) {
 
   const pointers = new Map()
   const internalCancels = new Set()
-  const actions = mountNodeActions(canvas)
   let pinch = null
   let lastTap = null
-  let suppressClick = null
+  let suppressClickUntil = 0
   let suppressNativeDoubleClickUntil = 0
-  let positionFrame = 0
 
-  const scheduleActionPosition = () => {
-    window.cancelAnimationFrame(positionFrame)
-    positionFrame = window.requestAnimationFrame(() => positionNodeActions(actions, ctx))
-  }
+  const nodeElement = id => nodesLayer.querySelector(`[data-node-id="${cssEscape(id)}"]`)
 
-  const cancelNativeRoute = pointerId => {
-    internalCancels.add(pointerId)
+  const nodeAt = (x, y) => [...nodesLayer.querySelectorAll('.mind-node')].find(element => {
+    const box = element.getBoundingClientRect()
+    return x >= box.left && x <= box.right && y >= box.top && y <= box.bottom
+  })
+
+  // 搬移、調整大小由原本的滑鼠那套接手（dnd.js、floating.js、圖片與寬度把手）；被第二指打斷時要叫它取消。
+  const cancelNativeRoute = pointer => {
+    if (!pointer.nativeRouted) return
+    pointer.nativeRouted = false
+    internalCancels.add(pointer.id)
     window.dispatchEvent(new PointerEvent('pointercancel', {
       bubbles: true,
       cancelable: false,
-      pointerId,
+      pointerId: pointer.id,
       pointerType: 'touch'
     }))
   }
 
-  const beginPinch = currentPointerId => {
+  const release = pointer => {
+    window.clearTimeout(pointer.longPressTimer)
+    if (pointer.nodeId) nodeElement(pointer.nodeId)?.classList.remove('is-touch-held')
+  }
+
+  const beginPinch = () => {
     const active = Array.from(pointers.values()).slice(0, 2)
     if (active.length < 2) return
     for (const pointer of active) {
-      window.clearTimeout(pointer.longPressTimer)
-      if (pointer.nativeRouted && pointer.id !== currentPointerId) cancelNativeRoute(pointer.id)
-      pointer.nativeRouted = false
+      release(pointer)
+      cancelNativeRoute(pointer)
+      // 取消拖曳會重畫，原本按著的元素可能不見了；改由畫布接這根手指
+      try { canvas.setPointerCapture?.(pointer.id) } catch { /* 手指已經放開 */ }
       pointer.wasPinch = true
+      pointer.mode = 'pinch'
     }
     pinch = {
       ids: active.map(pointer => pointer.id),
@@ -62,17 +73,44 @@ export function initTouchGestures(ctx) {
     lastTap = null
   }
 
-  const openLongPressMenu = pointer => {
-    if (!pointers.has(pointer.id) || pointers.size !== 1 || pinch || pointer.moved || !pointer.node?.isConnected) return
-    pointer.longPressFired = true
+  // 按住滿時間：先放大、震一下，讓人知道可以搬了。
+  const hold = pointer => {
+    if (!pointers.has(pointer.id) || pointers.size !== 1 || pinch || pointer.mode !== 'pending') return
+    pointer.mode = 'held'
     lastTap = null
+    // 收下打到一半的字會整層重畫，之後一律用編號找節點
+    if (ctx.edit.isEditing) ctx.edit.commit()
+    nodeElement(pointer.nodeId)?.classList.add('is-touch-held')
+    navigator.vibrate?.(30)
+  }
+
+  const beginMove = pointer => {
+    release(pointer)
+    const element = nodeElement(pointer.nodeId)
+    const isFixedRoot = pointer.nodeId === ctx.doc.root.id
+    if (!element || isFixedRoot) { pointer.mode = 'pan'; return }
+    pointer.mode = 'move'
+    pointer.nativeRouted = true
+    const target = pointer.target?.isConnected ? pointer.target : element.querySelector('.mind-node__text') || element
+    const down = new PointerEvent('pointerdown', {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      buttons: 1,
+      pointerId: pointer.id,
+      pointerType: 'touch',
+      clientX: pointer.startX,
+      clientY: pointer.startY
+    })
+    Object.defineProperty(down, 'mindflowTouchGesture', { value: true })
+    target.dispatchEvent(down)
+  }
+
+  const openLongPressMenu = pointer => {
+    const element = nodeElement(pointer.nodeId)
+    if (!element) return
     ctx.selection.set([pointer.nodeId])
-    if (pointer.nativeRouted) {
-      cancelNativeRoute(pointer.id)
-      pointer.nativeRouted = false
-    }
-    suppressClick = { nodeId: pointer.nodeId, until: Date.now() + 800 }
-    pointer.node.dispatchEvent(new MouseEvent('contextmenu', {
+    const menu = new MouseEvent('contextmenu', {
       bubbles: true,
       cancelable: true,
       view: window,
@@ -80,7 +118,9 @@ export function initTouchGestures(ctx) {
       buttons: 0,
       clientX: pointer.clientX,
       clientY: pointer.clientY
-    }))
+    })
+    Object.defineProperty(menu, 'mindflowTouchGesture', { value: true })
+    element.dispatchEvent(menu)
   }
 
   const handleTap = pointer => {
@@ -90,7 +130,17 @@ export function initTouchGestures(ctx) {
       clientX: pointer.clientX,
       clientY: pointer.clientY
     }
-    if (pointer.nodeId) ctx.selection.set([pointer.nodeId])
+    // 收合鈕的點按交給它自己的 click
+    if (pointer.onCollapse || isMultiSelecting()) { lastTap = null; return }
+    if (pointer.nodeId) {
+      if (ctx.edit.isEditing) {
+        if (ctx.edit.session.id === pointer.nodeId) return
+        ctx.edit.commit()
+      }
+      // 按下時擋掉了預設動作，焦點不會自己離開文件名稱之類的輸入框
+      if (document.activeElement?.matches?.('input, textarea')) document.activeElement.blur()
+      ctx.selection.set([pointer.nodeId])
+    }
     if (!isDoubleTap(lastTap, current)) {
       lastTap = current
       return
@@ -119,41 +169,61 @@ export function initTouchGestures(ctx) {
   }
 
   const onPointerDown = event => {
-    if (event.pointerType !== 'touch' || !canvas.contains(event.target) || isIgnoredTouchTarget(event.target)) return
-    const node = event.target.closest?.('.mind-node') || null
+    if (event.pointerType !== 'touch' || event.mindflowTouchGesture) return
+    suppressClickUntil = 0
+    if (!canvas.contains(event.target)) return
+    const handle = event.target.closest?.(DRAG_HANDLES)
+    // 第一指拉控制點：讓原本那套接手，但要記著它，第二指一按下才取消得掉
+    if (handle && pointers.size === 0) {
+      pointers.set(event.pointerId, {
+        id: event.pointerId, nodeId: null, mode: 'move', nativeRouted: true, wasPinch: false, longPressTimer: 0,
+        startX: event.clientX, startY: event.clientY, clientX: event.clientX, clientY: event.clientY
+      })
+      return
+    }
+    if (!handle && isIgnoredTouchTarget(event.target)) return
+    let node = event.target.closest?.('.mind-node') || null
+    let onCollapse = Boolean(event.target.closest?.('[data-collapse-control]'))
+    // 收合鈕放大的點按範圍蓋到某個節點本體時，算點節點（圖縮小時子節點就在旁邊）
+    const covered = onCollapse && nodeAt(event.clientX, event.clientY)
+    if (covered) { node = covered; onCollapse = false }
     const pointer = {
       id: event.pointerId,
-      target: event.target,
-      node,
+      // 被蓋住而改算節點時，後面搬移也要從節點本體接手
+      target: covered ? covered.querySelector('.mind-node__text') || covered : event.target,
       nodeId: node?.dataset.nodeId || null,
+      onCollapse,
+      covered: Boolean(covered),
       startX: event.clientX,
       startY: event.clientY,
       clientX: event.clientX,
       clientY: event.clientY,
       startedAt: Date.now(),
       startView: ctx.viewport.getState(),
-      moved: false,
-      longPressFired: false,
-      nativeRouted: Boolean(node),
+      mode: 'pending',
+      nativeRouted: false,
       wasPinch: false,
       longPressTimer: 0
     }
     pointers.set(pointer.id, pointer)
+    // 手指按下不讓別的控制器直接接手：滑動一律是移動畫面
+    event.preventDefault()
+    event.stopPropagation()
+    // 開著的右鍵選單靠 document 的 pointerdown 收起，上面擋掉了要補給它
+    if (document.querySelector('.context-menu:not([hidden])')) document.dispatchEvent(new PointerEvent('pointerdown'))
 
     if (pointers.size >= 2) {
-      event.preventDefault()
-      event.stopPropagation()
-      beginPinch(event.pointerId)
+      beginPinch()
       return
     }
 
     if (!node) {
-      event.preventDefault()
-      event.stopPropagation()
-      canvas.setPointerCapture?.(event.pointerId)
+      // 只有真的空白處才抓住指標；概要框、關聯線抓住了，它們自己的點按會跑到畫布上
+      if (event.target === canvas || ['world', 'nodes-layer', 'connections-layer'].includes(event.target.id)) canvas.setPointerCapture?.(event.pointerId)
       return
     }
-    pointer.longPressTimer = window.setTimeout(() => openLongPressMenu(pointer), DEFAULT_LONG_PRESS_MS)
+    // 多選中按節點只算加入／拿掉（modes.js 看 click），不按住搬、不開選單
+    if (!pointer.onCollapse && !isMultiSelecting()) pointer.longPressTimer = window.setTimeout(() => hold(pointer), DEFAULT_LONG_PRESS_MS)
   }
 
   const onPointerMove = event => {
@@ -161,11 +231,6 @@ export function initTouchGestures(ctx) {
     if (!pointer || event.pointerType !== 'touch') return
     pointer.clientX = event.clientX
     pointer.clientY = event.clientY
-    const distance = Math.hypot(pointer.clientX - pointer.startX, pointer.clientY - pointer.startY)
-    if (distance > DEFAULT_TAP_DISTANCE) {
-      pointer.moved = true
-      window.clearTimeout(pointer.longPressTimer)
-    }
 
     if (pinch && pointers.size >= 2) {
       event.preventDefault()
@@ -182,7 +247,17 @@ export function initTouchGestures(ctx) {
       return
     }
 
-    if (!pointer.nodeId) {
+    const distance = Math.hypot(pointer.clientX - pointer.startX, pointer.clientY - pointer.startY)
+    if (distance > DEFAULT_TAP_DISTANCE) {
+      if (pointer.mode === 'pending') {
+        release(pointer)
+        pointer.mode = 'pan'
+      } else if (pointer.mode === 'held') {
+        beginMove(pointer)
+      }
+    }
+
+    if (pointer.mode === 'pan') {
       event.preventDefault()
       event.stopPropagation()
       ctx.viewport.setPan(
@@ -196,53 +271,66 @@ export function initTouchGestures(ctx) {
     if (internalCancels.delete(event.pointerId)) return
     const pointer = pointers.get(event.pointerId)
     if (!pointer || event.pointerType !== 'touch') return
-    window.clearTimeout(pointer.longPressTimer)
+    release(pointer)
     if (Number.isFinite(event.clientX)) pointer.clientX = event.clientX
     if (Number.isFinite(event.clientY)) pointer.clientY = event.clientY
+    pointers.delete(pointer.id)
 
     if (pinch || pointer.wasPinch) {
       event.preventDefault()
       event.stopPropagation()
-      pointers.delete(pointer.id)
+      suppressClickUntil = Date.now() + 500
       if (pointers.size < 2) {
         pinch = null
+        // 剩下那一指接著移動畫面
         const remaining = pointers.values().next().value
         if (remaining) {
           remaining.startX = remaining.clientX
           remaining.startY = remaining.clientY
           remaining.startView = ctx.viewport.getState()
-          remaining.node = null
           remaining.nodeId = null
-          remaining.nativeRouted = false
+          remaining.mode = 'pan'
         }
       }
-      scheduleActionPosition()
       return
     }
 
-    pointers.delete(pointer.id)
-    const distance = Math.hypot(pointer.clientX - pointer.startX, pointer.clientY - pointer.startY)
-    const release = event.type === 'pointercancel' ? 'cancel' : classifyTouchRelease({
-      distance,
+    const cancelled = event.type === 'pointercancel'
+    // 搬移中的放開由接手的控制器處理，不能擋
+    if (pointer.mode === 'move') return
+    if (pointer.mode === 'pan') {
+      suppressClickUntil = Date.now() + 500
+      return
+    }
+    const kind = cancelled ? 'cancel' : classifyTouchRelease({
+      distance: Math.hypot(pointer.clientX - pointer.startX, pointer.clientY - pointer.startY),
       duration: Date.now() - pointer.startedAt,
-      longPressFired: pointer.longPressFired
+      longPressFired: pointer.mode === 'held'
     })
-    if (!pointer.nodeId || release === 'long-press') {
+    if (!pointer.nodeId || kind === 'long-press') {
       event.preventDefault()
       event.stopPropagation()
     }
-    if (release === 'tap') handleTap(pointer)
-    scheduleActionPosition()
+    if (pointer.covered) suppressClickUntil = Date.now() + 500
+    if (kind === 'tap') handleTap(pointer)
+    else if (kind === 'long-press' && pointer.nodeId && !isMultiSelecting()) {
+      suppressClickUntil = Date.now() + 800
+      openLongPressMenu(pointer)
+    }
   }
 
+  // 滑完、按住放開後瀏覽器可能還合成一下 click，不能讓它改選取或收合
   const onClickCapture = event => {
-    if (!suppressClick || Date.now() > suppressClick.until) {
-      suppressClick = null
-      return
-    }
-    const nodeId = event.target.closest?.('.mind-node')?.dataset.nodeId
-    if (nodeId !== suppressClick.nodeId) return
-    suppressClick = null
+    // 按住放開叫出的選單就開在手指下，那一下 click 會直接按到選單項目
+    if (Date.now() > suppressClickUntil || !(nodesLayer.contains(event.target) || event.target.closest?.('.context-menu'))) return
+    suppressClickUntil = 0
+    event.preventDefault()
+    event.stopImmediatePropagation()
+  }
+
+  // 系統自己的長按選單會搶在放開前跳出來
+  const onNativeContextMenu = event => {
+    if (event.mindflowTouchGesture || ![...pointers.values()].some(pointer => pointer.nodeId || pointer.mode !== 'pending')) return
     event.preventDefault()
     event.stopImmediatePropagation()
   }
@@ -253,38 +341,23 @@ export function initTouchGestures(ctx) {
     event.stopImmediatePropagation()
   }
 
-  const onActionClick = event => {
-    const button = event.target.closest('[data-touch-action]')
-    if (!button || button.disabled) return
-    runAction(button.dataset.touchAction)
-  }
-
   window.addEventListener('pointerdown', onPointerDown, true)
   window.addEventListener('pointermove', onPointerMove, true)
   window.addEventListener('pointerup', onPointerEnd, true)
   window.addEventListener('pointercancel', onPointerEnd, true)
-  window.addEventListener('resize', scheduleActionPosition)
-  window.addEventListener('mindflow:selectionchange', scheduleActionPosition)
+  window.addEventListener('contextmenu', onNativeContextMenu, true)
   document.addEventListener('click', onClickCapture, true)
   document.addEventListener('dblclick', onDoubleClickCapture, true)
-  actions.addEventListener('click', onActionClick)
-  const unsubscribeViewport = ctx.viewport.subscribe(scheduleActionPosition)
-  scheduleActionPosition()
 
   return () => {
-    for (const pointer of pointers.values()) window.clearTimeout(pointer.longPressTimer)
-    window.cancelAnimationFrame(positionFrame)
-    unsubscribeViewport()
+    for (const pointer of pointers.values()) release(pointer)
     window.removeEventListener('pointerdown', onPointerDown, true)
     window.removeEventListener('pointermove', onPointerMove, true)
     window.removeEventListener('pointerup', onPointerEnd, true)
     window.removeEventListener('pointercancel', onPointerEnd, true)
-    window.removeEventListener('resize', scheduleActionPosition)
-    window.removeEventListener('mindflow:selectionchange', scheduleActionPosition)
+    window.removeEventListener('contextmenu', onNativeContextMenu, true)
     document.removeEventListener('click', onClickCapture, true)
     document.removeEventListener('dblclick', onDoubleClickCapture, true)
-    actions.removeEventListener('click', onActionClick)
-    actions.remove()
     canvas.style.touchAction = previousTouchAction
     document.documentElement.classList.remove('mindflow-touch')
     document.body?.classList.remove('mindflow-touch')
@@ -360,9 +433,18 @@ function isTouchEnvironment() {
 }
 
 function isIgnoredTouchTarget(target) {
+  // 節點裡面的東西（收合鈕、備註、圖片、寬度把手）滑過去一樣是移動畫面，只有正在打字的文字框交給瀏覽器
+  // 電腦版選取節點後文字框只是預備打字（is-armed），還不是在打字
+  const editable = target.closest?.('[contenteditable="true"]')
+  if (editable && !editable.closest('.mind-node.is-armed')) return true
+  if (target.closest?.('.mind-node')) return false
   return Boolean(target.closest?.(
-    '.touch-node-actions, .zoom-controls, .text-toolbar, .context-menu, .relation-overlay, .relation-control, .relation-endpoint, .summary-node, .summary-bracket, .summary-boundary, button, input, select, textarea, [contenteditable="true"], .node-width-handle'
+    '.zoom-controls, .text-toolbar, .context-menu, .relation-control, .relation-endpoint, .summary-boundary, button:not(.summary-node), input, select, textarea'
   ))
+}
+
+function isMultiSelecting() {
+  return document.body.classList.contains('is-multiselect') && !document.body.classList.contains('is-presentation-mode')
 }
 
 function ensureTouchStyles() {
@@ -372,55 +454,6 @@ function ensureTouchStyles() {
   link.href = 'css/mobile.css'
   link.dataset.mobileStyles = 'true'
   document.head.append(link)
-}
-
-function mountNodeActions(canvas) {
-  const actions = document.createElement('div')
-  actions.className = 'touch-node-actions'
-  actions.dataset.touchNodeActions = 'true'
-  actions.setAttribute('role', 'toolbar')
-  actions.setAttribute('aria-label', '節點快捷操作')
-  actions.hidden = true
-
-  const child = document.createElement('button')
-  child.type = 'button'
-  child.dataset.touchAction = 'insertChild'
-  child.textContent = '＋子節點'
-
-  const sibling = document.createElement('button')
-  sibling.type = 'button'
-  sibling.dataset.touchAction = 'insertAfter'
-  sibling.textContent = '＋同級'
-
-  actions.append(child, sibling)
-  canvas.append(actions)
-  return actions
-}
-
-function positionNodeActions(actions, ctx) {
-  const { canvas, nodesLayer } = ctx.elements
-  const selectedId = ctx.selection.primaryId
-  const node = selectedId
-    ? nodesLayer.querySelector(`[data-node-id="${cssEscape(selectedId)}"]`)
-    : null
-  if (!node || !node.isConnected) {
-    actions.hidden = true
-    return
-  }
-
-  actions.hidden = false
-  actions.querySelector('[data-touch-action="insertAfter"]').disabled = selectedId === ctx.doc.root.id
-  const canvasRect = canvas.getBoundingClientRect()
-  const nodeRect = node.getBoundingClientRect()
-  const width = actions.offsetWidth
-  const height = actions.offsetHeight
-  const left = clamp(nodeRect.left - canvasRect.left + nodeRect.width / 2 - width / 2, 8, Math.max(8, canvas.clientWidth - width - 8))
-  const below = nodeRect.bottom - canvasRect.top + 8
-  const top = below + height <= canvas.clientHeight - 8
-    ? below
-    : Math.max(8, nodeRect.top - canvasRect.top - height - 8)
-  actions.style.left = `${Math.round(left)}px`
-  actions.style.top = `${Math.round(top)}px`
 }
 
 function cssEscape(value) {

@@ -4,6 +4,9 @@
  */
 import { isNativeCapacitor } from './sync-mobile.mjs'
 
+// 匯出那邊從這裡拿
+export { isNativeCapacitor }
+
 export function getCapacitorPlugin(name, methods = [], windowRef = globalThis.window) {
   if (!isNativeCapacitor(windowRef)) return null
   const capacitor = windowRef.Capacitor

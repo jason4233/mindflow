@@ -22,6 +22,18 @@ const BRACKET_GAP = 24   // 括號基線（尖端）與子樹外緣的距離
 const CONTROL_GAP = 20   // 邊界控制點與基線的距離
 const LABEL_GAP = 32     // 概要標籤錨點與基線的距離
 
+// 「哪幾個節點算同一段」照畫面算：平衡心智圖的左右側跟節點高度有關，另外重排一定對不上。
+// 每次重畫把座標記在這裡；建立、畫、改文字、剪貼、搬移、刪除都讀同一份。
+const rendered = new WeakMap()
+
+export function rememberPositions(doc, positions) {
+  rendered.set(doc, positions)
+}
+
+export function renderedPositions(doc) {
+  return rendered.get(doc) || null
+}
+
 export function isHorizontalSiblingLayout(layoutName) {
   return HORIZONTAL_SIBLING_LAYOUTS.has(layoutName)
 }
@@ -109,17 +121,7 @@ export function getSummaryNodes(summary, parent, layoutName = 'mindmap-both', po
  * 可能存成陣列序，讀取時一律以視覺順序重排，概要不會因為順序相反而消失。
  */
 export function normalizeSummaryAnchors(summary, parent, layoutName = 'mindmap-both', positions = null) {
-  let startNodeId = summary.startNodeId
-  let endNodeId = summary.endNodeId
-  // 舊文件仍可讀取 index；一旦更新便遷移為穩定 nodeId 錨點。
-  if (!startNodeId && Number.isFinite(Number(summary.startIndex))) {
-    startNodeId = parent.children[Math.max(0, Math.min(parent.children.length - 1, Number(summary.startIndex)))]?.id
-  }
-  if (!endNodeId && Number.isFinite(Number(summary.endIndex))) {
-    endNodeId = parent.children[Math.max(0, Math.min(parent.children.length - 1, Number(summary.endIndex)))]?.id
-  }
-  const startNode = parent.children.find(node => node.id === startNodeId)
-  const endNode = parent.children.find(node => node.id === endNodeId)
+  const [startNode, endNode] = summaryEnds(summary, parent)
   if (!startNode || !endNode) return null
   const siblings = getVisualSiblings(parent, startNode, layoutName, positions)
   const start = siblings.findIndex(node => node.id === startNode.id)
@@ -149,10 +151,57 @@ export function getVisualSiblings(parent, anchor, layoutName = 'mindmap-both', p
       .sort((left, right) => along(positions.get(left.id)) - along(positions.get(right.id)))
   }
   const siblings = parent.children.filter(node => node === anchor || !getFloatingMeta(node))
+  // 有畫面但這個節點不在上面（上級收合）：照兄弟順序取起點到終點
+  if (positions) return siblings
   if ((layoutName === 'mindmap-both' || layoutName === 'mindmap') && (anchor?.side === 'left' || anchor?.side === 'right')) {
     return siblings.filter(node => node.side === anchor.side)
   }
   return siblings
+}
+
+// 起點和終點的節點。舊文件用第幾個記；一旦更新便遷移為穩定 nodeId 錨點。
+function summaryEnds(summary, parent) {
+  const at = (id, index) => id
+    ? parent.children.find(node => node.id === id)
+    : Number.isFinite(Number(index)) ? parent.children[Math.max(0, Math.min(parent.children.length - 1, Number(index)))] : undefined
+  return [at(summary.startNodeId, summary.startIndex), at(summary.endNodeId, summary.endIndex)]
+}
+
+const ownSide = node => node.side === 'left' || node.side === 'right' ? node.side : null
+
+/**
+ * 平衡心智圖裡哪些分支要排在同一側：同一條概要是一組，共用一端或範圍重疊的概要併成一組，括號才畫得出來。
+ * 只給排版和拖曳用，不寫回文件。節點自己指定的左右優先；兩端指定成不同側時照起點那一側，整段一起過去。
+ * 回傳 Map(id → { ids, side })；side 是 null＝整組跟著高度分配。
+ */
+export function summarySideGroups(parent, summaries) {
+  const groups = new Map()
+  const children = (parent.children || []).filter(node => !getFloatingMeta(node))
+  const ranges = (summaries || []).filter(summary => summary?.parentId === parent.id).map(summary => {
+    const [from, to] = summaryEnds(summary, parent).map(node => children.indexOf(node)).sort((a, b) => a - b)
+    if (from < 0) return null
+    const span = children.slice(from, to + 1)
+    const [start, end] = [ownSide(span[0]), ownSide(span.at(-1))]
+    const side = start || end
+    // 中間的節點自己指定了別側＝不在這條概要裡
+    return { from, side, nodes: start && end && start !== end ? span : span.filter(node => !ownSide(node) || ownSide(node) === side) }
+  }).filter(Boolean).sort((a, b) => a.from - b.from)
+  for (const { from, side, nodes } of ranges) {
+    const joined = [...new Set(nodes.map(node => groups.get(node.id)).filter(Boolean))].sort((a, b) => a.from - b.from)
+    const group = {
+      from: joined[0]?.from ?? from,
+      side: joined.find(item => item.side)?.side || side,
+      ids: new Set([...joined.flatMap(item => [...item.ids]), ...nodes.map(node => node.id)])
+    }
+    for (const id of group.ids) groups.set(id, group)
+  }
+  return groups
+}
+
+// 平衡心智圖裡這個節點現在畫在哪一側；還沒畫過就看它自己指定的。
+export function shownSide(doc, node) {
+  const position = rendered.get(doc)?.get(node.id)
+  return position?.connector === 'mindmap-both' ? position.side : node.side ?? null
 }
 
 export function centerX(position) { return position.x + position.w / 2 }

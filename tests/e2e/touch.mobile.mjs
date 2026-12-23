@@ -27,17 +27,19 @@ after(async () => {
 })
 
 test('375×812 touch 實測', async t => {
-  await t.test('touch 模式啟用，tap 選取後顯示兩個節點快捷按鈕並可新增子節點', async () => {
+  await t.test('touch 模式啟用，tap 選取後顯示底部節點動作列並可新增子節點', async () => {
     await withPage(async page => {
       assert.equal(await page.locator('html').getAttribute('class').then(value => Boolean(value?.includes('mindflow-touch'))), true)
 
       const nodeA = page.locator('.mind-node[data-node-id="a"]')
       await tapLocator(page, nodeA)
-      assert.equal(await nodeA.getAttribute('class').then(value => value.includes('is-selected')), true)
+      // 只點這一次：電腦忙時晚一點選起來可以，點了沒反應不行
+      await page.locator('.mind-node[data-node-id="a"].is-selected').waitFor({ state: 'visible', timeout: 5000 })
 
       const actions = page.locator('[data-touch-node-actions]')
       await actions.waitFor({ state: 'visible' })
-      assert.equal(await actions.locator('button').count(), 2)
+      // 第 2 批：浮在節點旁的兩顆換成底部固定的七顆
+      assert.equal(await actions.locator('button').count(), 7)
 
       const beforeCount = await page.locator('.mind-node').count()
       await tapLocator(page, actions.locator('[data-touch-action="insertChild"]'))
@@ -100,12 +102,18 @@ test('375×812 touch 實測', async t => {
     })
   })
 
-  await t.test('單指拖節點沿既有 dnd command path 重掛', async () => {
+  await t.test('按住節點再拖，沿既有 dnd command path 重掛', async () => {
     await withPage(async page => {
       const cdp = await page.context().newCDPSession(page)
       const source = await locatorCenter(page.locator('.mind-node[data-node-id="b"]'))
       const target = await locatorCenter(page.locator('.mind-node[data-node-id="a"]'))
-      await touchDrag(cdp, source, target, 8)
+      // 第 2 批：直接滑是移動畫面，按住 0.45 秒以上才搬得動
+      await dispatchTouch(cdp, 'touchStart', [touchPoint(source, 1)])
+      await page.waitForTimeout(620)
+      for (let step = 1; step <= 8; step += 1) {
+        await dispatchTouch(cdp, 'touchMove', [touchPoint({ x: source.x + (target.x - source.x) * step / 8, y: source.y + (target.y - source.y) * step / 8 }, 1)])
+      }
+      await dispatchTouch(cdp, 'touchEnd', [])
       await page.waitForTimeout(650)
       const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE_KEY)
       assert.equal(findNode(saved.root, 'a').children.some(node => node.id === 'b'), true)
@@ -136,7 +144,33 @@ test('1280×800 desktop 不啟用 touch engine，既有 mouse 選取與平移維
   })
 })
 
-async function withPage(run, contextOptions = {}) {
+test('觸控筆電（滑鼠為主、也能觸控）：選取後手指直接滑節點＝移動畫面', async () => {
+  await withPage(async page => {
+    const source = page.locator('.mind-node[data-node-id="c"]')
+    await source.click()
+    await page.locator('.mind-node[data-node-id="c"].is-armed').waitFor()
+    const before = await page.locator('#world').getAttribute('style')
+    const cdp = await page.context().newCDPSession(page)
+    await touchDrag(cdp, await locatorCenter(source), await locatorCenter(page.locator('.mind-node[data-node-id="a"]')), 8)
+    await page.waitForTimeout(650)
+    assert.notEqual(await page.locator('#world').getAttribute('style'), before)
+    const saved = await page.evaluate(key => JSON.parse(localStorage.getItem(key)), STORAGE_KEY)
+    assert.equal(findNode(saved.root, 'a').children.some(node => node.id === 'c'), false)
+  }, {
+    viewport: { width: 1280, height: 800 },
+    hasTouch: true,
+    isMobile: false,
+    // 無視窗瀏覽器開了觸控會把主要指標回報成手指
+    initScript: () => {
+      const real = window.matchMedia.bind(window)
+      window.matchMedia = query => query === '(pointer: coarse)'
+        ? { matches: false, media: query, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} }
+        : real(query)
+    }
+  })
+})
+
+async function withPage(run, { initScript, ...contextOptions } = {}) {
   const context = await browser.newContext({
     viewport: { width: 375, height: 812 },
     hasTouch: true,
@@ -148,6 +182,7 @@ async function withPage(run, contextOptions = {}) {
     key: STORAGE_KEY,
     value: JSON.stringify(FIXTURE)
   })
+  if (initScript) await context.addInitScript(initScript)
   const page = await context.newPage()
   try {
     await page.goto(`${baseURL}/editor.html?id=${FIXTURE_ID}`)
@@ -167,8 +202,15 @@ async function tapLocator(page, locator) {
   await page.touchscreen.tap(point.x, point.y)
 }
 
+// 畫面還在滑（縮到整張看得到、節點換位置）時量到的位置，等手指點下去已經不在那裡了：等它停住再點，跟人一樣
 async function locatorCenter(locator) {
-  const box = await locator.boundingBox()
+  let box = await locator.boundingBox()
+  for (let still = 0, tries = 0; still < 2 && tries < 40; tries += 1) {
+    await new Promise(resolve => setTimeout(resolve, 60))
+    const next = await locator.boundingBox()
+    still = box && next && box.x === next.x && box.y === next.y ? still + 1 : 0
+    box = next
+  }
   assert.ok(box, '觸控目標必須可見')
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
 }
@@ -180,7 +222,7 @@ async function findBlankPoint(page) {
     for (let y = canvas.top + 24; y < canvas.bottom - 24; y += 28) {
       for (let x = canvas.left + 24; x < canvas.right - 24; x += 28) {
         const target = document.elementFromPoint(x, y)
-        if (canvasElement.contains(target) && !target?.closest('.mind-node, button, input, select, textarea, [contenteditable="true"], .context-menu')) {
+        if (canvasElement.contains(target) && !target?.closest('.mind-node, button, input, select, textarea, [contenteditable="true"], .context-menu, .node-toolbar')) {
           return { x, y }
         }
       }

@@ -507,6 +507,22 @@ test('懸浮節點座標可持久化、移動、掛回樹並 undo', () => {
   assert.deepEqual(getFloatingMeta(findNode(doc.root, add.nodeId)), { x: 400, y: 220 })
 })
 
+test('懸浮節點放到中心主題：接成一般分支、記得放在哪一邊，復原回到原本的位置', () => {
+  const doc = createDefaultDoc()
+  const manager = new CommandManager()
+  const add = createFloatingNodeCommand(doc, { x: 10, y: 20 })
+  manager.execute(add)
+  const find = () => doc.root.children.find(node => node.id === add.nodeId)
+  const before = structuredClone(find())
+  assert.equal(manager.execute(attachFloatingNodeCommand(doc, add.nodeId, doc.root.id, undefined, 'left')), true)
+  assert.equal(getFloatingMeta(find()), null)
+  assert.equal(find().side, 'left')
+  manager.undo()
+  assert.deepEqual(find(), before)
+  manager.redo()
+  assert.deepEqual([getFloatingMeta(find()), find().side], [null, 'left'])
+})
+
 test('懸浮節點 clone 掛入樹時清 token，root 複製時位移且清除後代 token', () => {
   const source = createNode('懸浮 clone', {
     icons: ['__floating__:300,200'],

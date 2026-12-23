@@ -43,6 +43,8 @@ export function initializeGamma(ctx) {
 function registerGammaActions(ctx, viewMode, minimap) {
   registerAction('setLayout', layoutName => setLayout(ctx, layoutName))
   registerAction('tidyLayout', () => tidyLayout(ctx))
+  registerAction('persistStructures', () => saveGammaState(ctx.doc, ctx.notify))
+  registerAction('fillStructures', root => fillStructures(ctx.doc.id, root))
   registerAction('setStructure', structure => setStructure(ctx, structure))
   registerAction('toggleOutline', () => viewMode.toggleOutline())
   registerAction('setViewMode', mode => viewMode.show(mode))
@@ -60,12 +62,12 @@ function setLayout(ctx, layoutName) {
     affectedIds: [ctx.doc.root.id],
     do: () => {
       ctx.doc.layout = next
-      saveGammaState(ctx.doc)
+      saveGammaState(ctx.doc, ctx.notify)
       return true
     },
     undo: () => {
       ctx.doc.layout = previous
-      saveGammaState(ctx.doc)
+      saveGammaState(ctx.doc, ctx.notify)
     }
   }
   return ctx.manager.execute(command)
@@ -83,7 +85,7 @@ function setStructure(ctx, structure) {
   const apply = value => {
     if (value === null) delete node.style.structure
     else node.style.structure = value
-    saveGammaState(ctx.doc)
+    saveGammaState(ctx.doc, ctx.notify)
   }
   return ctx.manager.execute({
     description: '設定局部結構',
@@ -256,6 +258,8 @@ class ViewModeController {
 
   show(mode, { persist = true } = {}) {
     if (!['map', 'outline', 'split'].includes(mode)) return false
+    runAction('cancelExport')
+    const wasOutline = this.mode === 'outline'
     this.mode = mode
     this.shell.dataset.viewMode = mode
     // 大綱佔右側時先收起樣式面板，避免 326px 浮層遮住大部分文字區。
@@ -274,6 +278,8 @@ class ViewModeController {
     this.closeMenu()
     if (persist) localStorage.setItem(`${VIEW_MODE_PREFIX}${this.ctx.doc.id}`, mode)
     if (mode !== 'outline') {
+      // 大綱裡改過的字是在藏起來的畫布上排版的，量不到大小：回來要重排
+      if (wasOutline) this.ctx.renderAll()
       requestAnimationFrame(() => {
         const id = this.ctx.selection?.primaryId || this.ctx.doc.root.id
         this.ctx.viewport.centerOn(this.ctx.getPositions().get(id))
@@ -304,30 +310,48 @@ function restoreGammaState(doc) {
   const state = readState(doc.id)
   const layout = gammaLayoutOverride(state, doc.layout)
   if (layout) doc.layout = layout
-  const structures = state.structures && typeof state.structures === 'object' ? state.structures : {}
-  walkNodes(doc.root, node => {
+  fillStructures(doc.id, doc.root, state)
+}
+
+/** 局部佈局只記在本機：把記得的填進這棵樹。 */
+function fillStructures(id, root, state = readState(id)) {
+  const structures = storedStructures(state)
+  walkNodes(root, node => {
     const structure = structures[node.id]
-    if (isLayoutName(structure)) node.style.structure = normalizeLayoutName(structure)
+    if (isLayoutName(structure)) (node.style ||= {}).structure = normalizeLayoutName(structure)
   })
 }
 
-function saveGammaState(doc) {
-  const structures = {}
-  walkNodes(doc.root, node => {
-    if (isLayoutName(node.style?.structure)) structures[node.id] = normalizeLayoutName(node.style.structure)
-  })
-  localStorage.setItem(`${GAMMA_STATE_PREFIX}${doc.id}`, JSON.stringify({
-    ...gammaLayoutRecord(doc.layout),
-    structures
-  }))
+const storedStructures = state => (state?.structures && typeof state.structures === 'object' ? state.structures : {})
+
+/**
+ * 現在不在圖裡的節點（剪下、刪掉、還沒復原）照舊記著，復原回來才有。
+ * 寫不進去不能丟例外：呼叫的人已經改到一半了，丟出去就少了復原那一步。
+ */
+function saveGammaState(doc, notify = () => {}) {
+  const key = `${GAMMA_STATE_PREFIX}${doc.id}`
+  try {
+    // 讀也要包在裡面：讀不到就不寫，免得把不在圖裡的那些蓋掉
+    const before = localStorage.getItem(key)
+    const structures = { ...storedStructures(parseState(before)) }
+    walkNodes(doc.root, node => {
+      if (isLayoutName(node.style?.structure)) structures[node.id] = normalizeLayoutName(node.style.structure)
+      else delete structures[node.id]
+    })
+    const next = JSON.stringify({ ...gammaLayoutRecord(doc.layout), structures })
+    if (next !== before) localStorage.setItem(key, next)
+  } catch (error) {
+    console.error('MindFlow：排法沒有記下來', error)
+    notify('這台裝置現在寫不進去，排法沒有記下來，重新打開可能會變回原樣。')
+  }
+}
+
+function parseState(text) {
+  try { return JSON.parse(text) || {} } catch { return {} }
 }
 
 function readState(id) {
-  try {
-    return JSON.parse(localStorage.getItem(`${GAMMA_STATE_PREFIX}${id}`) || '{}')
-  } catch {
-    return {}
-  }
+  try { return parseState(localStorage.getItem(`${GAMMA_STATE_PREFIX}${id}`)) } catch { return {} }
 }
 
 function ensureStylesheet() {

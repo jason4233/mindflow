@@ -2,7 +2,10 @@
  * DELTA 組裝入口，以及節點備註、連結、圖片的 command 與 DOM overlay。
  */
 import { registerAction, runAction } from './actions.js'
+import { CLIPBOARD_LIMITS, tooLargeError } from './clipboard.js'
 import { findNode, normalizeUrl, structuredCloneSafe, walkNodes } from './model.js'
+import { imageBox } from './image-box.js'
+import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 import { registerOverlay } from './render.js'
 import { initializeRelations } from './relations.js'
 import { initializeSummaries } from './summary.js'
@@ -10,6 +13,7 @@ import { initializeFloatingFeatures } from './floating.js'
 import { initializeFindReplace } from './findreplace.js'
 import { initializeIconPanel } from './iconpanel.js'
 import { initializeShortcutHelp } from './shortcuthelp.js'
+import { initImageViewer } from './image-viewer.js'
 
 const ATTACHMENT_FIELDS = new Set(['notes', 'link', 'image', 'text', 'icons'])
 const URL_PATTERN = /^(https?:\/\/|www\.)[^\s]+$/iu
@@ -120,6 +124,7 @@ export function initializeDelta(ctx) {
 }
 
 export function initializeAttachments(ctx) {
+  initImageViewer(ctx)
   const noteDrawer = createNoteDrawer(ctx)
   const noteHover = createNoteHoverPreview({
     canvas: ctx.elements.canvas,
@@ -132,6 +137,19 @@ export function initializeAttachments(ctx) {
 
   registerOverlay(overlayCtx => decorateNodeAttachments(overlayCtx, ctx, noteDrawer, noteHover, linkDialog))
 
+  // 右鍵「黏貼」讀到圖片／網址時走這裡
+  registerAction('notify', message => ctx.notify(message))
+  registerAction('attachImage', (blob, id = ctx.selection.primaryId) => {
+    if (!id) { ctx.notify('請先選取節點'); return false }
+    attachImageFile(ctx, id, blob)
+    return true
+  })
+  registerAction('attachLink', (url, id = ctx.selection.primaryId) => {
+    if (!id) { ctx.notify('請先選取節點'); return false }
+    ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, id, { link: normalizeUrl(url) }, '貼上網址連結'))
+    ctx.notify('已把網址附加到節點')
+    return true
+  })
   registerAction('insertNote', () => {
     const id = ctx.selection.primaryId
     if (!id) { ctx.notify('請先選取節點'); return false }
@@ -184,7 +202,7 @@ export function initializeAttachments(ctx) {
   window.addEventListener('paste', event => {
     if (isEditableTarget(event.target)) return
     // 內部節點剪貼簿優先；成功後不再把系統剪貼簿文字誤當成節點連結。
-    if (runAction('paste')) {
+    if (runAction('paste', event)) {
       event.preventDefault()
       return
     }
@@ -192,7 +210,9 @@ export function initializeAttachments(ctx) {
     const id = ctx.selection.primaryId
     if (imageFile && id) {
       event.preventDefault()
-      attachImageFile(ctx, id, imageFile)
+      // 先擋大小：解碼超大圖片會把畫面卡住
+      if (imageFile.size > CLIPBOARD_LIMITS.size) ctx.notify(tooLargeError().message)
+      else attachImageFile(ctx, id, imageFile)
       return
     }
     if (!id) return
@@ -224,7 +244,8 @@ export function setAllCollapsedCommand(doc, collapsed) {
       if (!records) {
         records = []
         walkNodes(doc.root, node => {
-          if (node !== doc.root && node.children.length > 0 && node.collapsed !== collapsed) records.push({ id: node.id, previous: node.collapsed })
+          // 全部收起不收中心主題；全部展開連它一起（手機收得掉中心）
+          if ((node !== doc.root || !collapsed) && node.children.length > 0 && node.collapsed !== collapsed) records.push({ id: node.id, previous: node.collapsed })
         })
       }
       if (records.length === 0) return false
@@ -252,10 +273,8 @@ function decorateNodeAttachments({ doc, positions, nodesLayer, nodeLookup }, ctx
 
     if (node.image?.src) {
       element.classList.add('mind-node--has-image')
-      const width = clamp(node.image.w, 48, 360, 180)
-      const height = clamp(node.image.h, 36, 260, 110)
-      element.style.width = `${Math.max(position.w, width + 16)}px`
-      element.style.height = `${position.h + height + 10}px`
+      // 節點框的大小在排版時就把圖片算進去了（image-box.withImageSize），這裡不再另外撐大。
+      const { width, height } = imageBox(node.image)
       const wrapper = document.createElement('span')
       wrapper.className = 'node-image'
       const stickerImage = isStickerImage(node.image)
@@ -488,27 +507,36 @@ function createNoteDrawer(ctx) {
   const textarea = drawer.querySelector('[data-note-editor]')
   const count = drawer.querySelector('[data-note-count]')
   let nodeId = null
+  // 有打過字才需要收：節點可能剛被還原成舊版，不能拿框裡留著的字蓋回去
+  let typed = false
   const updateCount = () => { count.textContent = `${textarea.value.length} / 10000` }
   const save = () => {
+    // 演示中文件鎖著，收不進去：記著還沒收，解開之後再收
+    if (ctx.manager.isLocked()) return false
+    // 節點被刪掉了也還沒收：復原回來之後關掉備註，再收一次
     const node = findNode(ctx.doc.root, nodeId)
     if (!node) return false
+    typed = false
     const value = textarea.value.trim() || null
     if (value === node.notes) return false
     return ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, nodeId, { notes: value }, '編輯節點備註'))
   }
-  const close = () => { if (!drawer.hidden) save(); drawer.hidden = true }
+  const saveNow = () => { save(); ctx.notify(typed ? '演示中先不存，離開演示、關掉備註就會存' : '備註已儲存') }
+  const settle = () => { if (typed && !drawer.hidden) save() }
+  const close = () => { settle(); drawer.hidden = true }
+  ctx.settlers?.add(settle)
   drawer.querySelector('[data-note-close]').addEventListener('click', close)
-  drawer.querySelector('[data-note-save]').addEventListener('click', () => { save(); ctx.notify('備註已儲存') })
-  textarea.addEventListener('input', updateCount)
+  drawer.querySelector('[data-note-save]').addEventListener('click', saveNow)
+  textarea.addEventListener('input', () => { typed = true; updateCount() })
   textarea.addEventListener('keydown', event => {
-    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); save(); ctx.notify('備註已儲存') }
+    if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); saveNow() }
     if (event.key === 'Escape') { event.preventDefault(); close() }
   })
   return {
     open(id) {
       const node = findNode(ctx.doc.root, id)
       if (!node) return
-      if (nodeId && nodeId !== id && !drawer.hidden) save()
+      settle()
       nodeId = id
       textarea.value = node.notes || ''
       updateCount()
@@ -666,11 +694,21 @@ function beginImageResize(event, ctx, nodeId, original, wrapper, corner = 'se') 
     wrapper.style.width = `${width}px`
     wrapper.style.height = `${height}px`
   }
-  const end = endEvent => {
-    if (endEvent.pointerId !== pointerId) return
+  const detach = () => {
+    disposeEscape()
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
     window.removeEventListener('pointercancel', end)
+  }
+  const disposeEscape = cancelOnEscape(() => {
+    detach()
+    swallowNextClick({ released: false })
+    ctx.renderAll()
+  })
+  const end = endEvent => {
+    if (endEvent.pointerId !== pointerId) return
+    detach()
+    if (endEvent.type === 'pointercancel') { ctx.renderAll(); return }
     ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, nodeId, { image: { ...original, w: Math.round(width), h: Math.round(height) } }, '調整節點圖片大小'))
   }
   window.addEventListener('pointermove', move)

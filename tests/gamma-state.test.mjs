@@ -9,24 +9,26 @@ const test = (name, fn) => tests.push({ name, fn })
 
 test('存不進文件的佈局退回 mindmap-both', () => {
   assert.equal(persistedLayout('org'), 'org')
-  assert.equal(persistedLayout('timeline-v'), 'mindmap-both')
+  assert.equal(persistedLayout('timeline-v'), 'timeline-v')
   assert.equal(persistedLayout('bogus'), 'mindmap-both')
 })
 
 test('記錄同時寫入實際佈局與文件會存成的值', () => {
   assert.deepEqual(gammaLayoutRecord('org'), { layout: 'org', docLayout: 'org' })
-  assert.deepEqual(gammaLayoutRecord('timeline-v'), { layout: 'timeline-v', docLayout: 'mindmap-both' })
+  assert.deepEqual(gammaLayoutRecord('timeline-v'), { layout: 'timeline-v', docLayout: 'timeline-v' })
   assert.deepEqual(gammaLayoutRecord('mindmap'), { layout: 'mindmap-both', docLayout: 'mindmap-both' })
 })
 
 test('新格式：文件佈局沒變時套用本機佈局（垂直時間軸能回來）', () => {
-  const state = gammaLayoutRecord('timeline-v')
+  // 舊版寫下的記錄：文件那時只能存成 mindmap-both
+  const state = { layout: 'timeline-v', docLayout: 'mindmap-both' }
   assert.equal(gammaLayoutOverride(state, 'mindmap-both'), 'timeline-v')
 })
 
 test('新格式：別台同步改了文件佈局，以文件為準', () => {
   const state = gammaLayoutRecord('timeline-v')
   assert.equal(gammaLayoutOverride(state, 'org'), null)
+  assert.equal(gammaLayoutOverride(state, 'mindmap-both'), null)
   const orgState = gammaLayoutRecord('org')
   assert.equal(gammaLayoutOverride(orgState, 'fishbone'), null)
   assert.equal(gammaLayoutOverride(orgState, 'org'), 'org')

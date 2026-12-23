@@ -250,6 +250,16 @@ const MATRIX_CASES = [
     const richText = findFixtureNode(await h.savedDoc().then(doc => doc.root), 'a').richText || ''
     return h.expect(richText.toLowerCase().includes(marker), `richText=${richText}`)
   })),
+  ...[
+    ['Ctrl+B', 'Control+b', 'bold'],
+    ['Ctrl+I', 'Control+i', 'italic'],
+    ['Ctrl+U', 'Control+u', 'underline']
+  ].map(([shortcut, key, format]) => matrix(shortcut, '單選', '整個節點套用文字格式', async h => {
+    await h.select('a')
+    await h.press(key)
+    const style = findFixtureNode((await h.savedDoc()).root, 'a').style
+    return h.expect(style[format] === true, `style=${JSON.stringify(style)}`)
+  })),
   matrix('Ctrl+G', '單選', '啟動格式刷並把來源樣式套到下一個點擊節點', async h => {
     await h.setNodeShape('a', 'diamond')
     await h.select('a')
@@ -612,7 +622,7 @@ const MATRIX_CASES = [
     await h.press('F4')
     const picking = await h.page.locator('#canvas').evaluate(element => element.classList.contains('is-relation-picking'))
     await h.select('b')
-    return h.expect(picking && await h.page.locator('[data-relation-id]').count() === 1, `picking=${picking}；relation=${await h.page.locator('[data-relation-id]').count()}`)
+    return h.expect(picking && await h.page.locator('.relation-overlay').count() === 1, `picking=${picking}；relation=${await h.page.locator('.relation-overlay').count()}`)
   }, { electron: true }),
   // 情境：使用者拖曳選中關聯線的黃色控制點來改弧度。過關＝線的形狀改變且畫布沒被平移；
   // 不過關＝畫布跟著指標跑、線形不變（capture 階段的平移把把手劫走）。
@@ -621,16 +631,16 @@ const MATRIX_CASES = [
     await h.press('F4')
     await h.select('b')
     await h.page.waitForTimeout(200)
-    const handle = await h.page.locator('#connections-layer .relation-control[data-handle="cp1"]').boundingBox()
+    const handle = await h.page.locator('.relation-handles .relation-control[data-handle="cp1"]').boundingBox()
     if (!handle) throw new MatrixFailure('選中關聯線後沒有控制點')
-    const pathBefore = await h.page.locator('[data-relation-id] path').first().getAttribute('d')
+    const pathBefore = await h.page.locator('.relation-overlay .relation-path').first().getAttribute('d')
     const worldBefore = await h.page.locator('#world').evaluate(el => el.style.transform)
     await h.page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2)
     await h.page.mouse.down()
     await h.page.mouse.move(handle.x + handle.width / 2 + 60, handle.y + handle.height / 2 + 40, { steps: 6 })
     await h.page.mouse.up()
     await h.page.waitForTimeout(250)
-    const pathAfter = await h.page.locator('[data-relation-id] path').first().getAttribute('d')
+    const pathAfter = await h.page.locator('.relation-overlay .relation-path').first().getAttribute('d')
     const worldAfter = await h.page.locator('#world').evaluate(el => el.style.transform)
     return h.expect(pathBefore !== pathAfter && worldBefore === worldAfter, `線形改變=${pathBefore !== pathAfter}；畫布位移=${worldBefore !== worldAfter}`)
   }, { electron: true }),
@@ -679,7 +689,8 @@ const MATRIX_CASES = [
   }),
   matrix('F11', '畫布', '切換瀏覽器全螢幕狀態', async h => {
     await h.press('F11')
-    await h.page.waitForTimeout(50)
+    // 全螢幕是非同步切換：機器忙的時候固定等 50ms 會判到切換前（判斷是 false、訊息裡再讀已經是 true）
+    await h.page.waitForFunction(() => Boolean(document.fullscreenElement), null, { timeout: 3000 }).catch(() => {})
     return h.expect(await h.page.evaluate(() => Boolean(document.fullscreenElement)), `fullscreen=${await h.page.evaluate(() => Boolean(document.fullscreenElement))}`)
   }),
   matrix('Ctrl+Alt+F', '畫布', '適應整張心智圖', async h => {
@@ -827,7 +838,7 @@ const MATRIX_CASES = [
     const before = await h.page.locator('.relation-overlay.is-selected').count()
     await h.clickBlankCanvas()
     const after = await h.page.locator('.relation-overlay.is-selected').count()
-    const handles = await h.page.locator('#connections-layer .relation-control').count()
+    const handles = await h.page.locator('.relation-control').count()
     return h.expect(before === 1 && after === 0 && handles === 0, `選取中關聯線 ${before}→${after}；控制點=${handles}`)
   }, { electron: true }),
   matrix('拖曳空白畫布', '編輯中', '平移畫布，編輯與選取都保留', async h => {
@@ -969,6 +980,9 @@ const IME_CANONICAL_CASES = Object.freeze({
   paste: ['Ctrl+C / Ctrl+V', '單選'],
   selectAll: ['Ctrl+A', '畫布'],
   save: ['Ctrl+S', '編輯後'],
+  toggleBold: ['Ctrl+B', '單選'],
+  toggleItalic: ['Ctrl+I', '單選'],
+  toggleUnderline: ['Ctrl+U', '單選'],
   copyStyle: ['Ctrl+Alt+C / Ctrl+Alt+V', '單選'],
   pasteStyle: ['Ctrl+Alt+C / Ctrl+Alt+V', '單選'],
   duplicate: ['Ctrl+D', '單選'],

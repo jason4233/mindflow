@@ -16,9 +16,11 @@ import {
   setDefaultThemeId
 } from './themes.js'
 import { strings } from '../strings.js'
+import { rememberPreference } from './preference.js'
+import { readRecentColors, rememberColor } from './recent-colors.js'
 
 const PINNED_KEY = 'mindflow.theme.pinned'
-const RECENT_COLORS_KEY = 'mindflow.colors.recent'
+const OPEN_KEY = 'mindflow.sidepanel.open'
 const SAFE_COLOR_TOKEN = /^[#a-zA-Z0-9(),.%\s-]{1,64}$/
 const FALLBACK_PREVIEW_COLORS = Object.freeze({
   fill: '#ffffff',
@@ -61,16 +63,31 @@ export function initializeSidepanel() {
   mountThemeControls(views.theme)
   mountLayoutControls(views.layout)
 
-  const setOpen = open => panel.classList.toggle('is-collapsed', !open)
+  const styleButton = document.querySelector('#style-panel-button')
+  const setOpen = open => {
+    panel.classList.toggle('is-collapsed', !open)
+    styleButton?.classList.toggle('is-active', open)
+    styleButton?.setAttribute('aria-pressed', String(open))
+  }
+  // 只記使用者自己開關的；大綱模式、手機版自動收起來的不算。
+  const choose = open => {
+    setOpen(open)
+    if (!document.body.classList.contains('is-mobile-chrome')) {
+      rememberPreference(() => localStorage.setItem(OPEN_KEY, open ? '1' : '0'))
+    }
+  }
   const showTab = name => {
-    setOpen(true)
+    choose(true)
     tabs.forEach(tab => tab.classList.toggle('is-active', tab.dataset.panelTab === name))
     Object.entries(views).forEach(([key, view]) => { view.hidden = key !== name })
     refreshPanel(views)
   }
-  const toggle = () => setOpen(panel.classList.contains('is-collapsed'))
+  const toggle = () => choose(panel.classList.contains('is-collapsed'))
 
-  close.addEventListener('click', () => setOpen(false))
+  close.addEventListener('click', () => choose(false))
+  // 預設收起，上次開著才打開（手機版面另外自己收）。
+  setOpen(localStorage.getItem(OPEN_KEY) === '1')
+  styleButton?.addEventListener('click', () => panel.classList.contains('is-collapsed') ? showTab('style') : choose(false))
   tabs.forEach(tab => tab.addEventListener('click', () => showTab(tab.dataset.panelTab)))
   window.addEventListener('mindflow:selectionchange', () => refreshPanel(views))
   registerAction('openStylePanel', () => showTab('style'))
@@ -568,7 +585,7 @@ function mountPicker(mount, { value, defaultColor, onChange, onPreview = onChang
   recentContainer.className = 'recent-colors'
   const renderRecent = () => {
     const fallback = [value, defaultColor, '#ffffff', '#111827', '#f17e2e', '#3f89de', '#22c55e', '#eab308', '#a855f7', '#ec4899']
-    const recent = Array.from(new Set([...readJson(RECENT_COLORS_KEY, []), ...fallback])).filter(color => /^#[0-9a-f]{6}$/i.test(color)).slice(0, 10)
+    const recent = Array.from(new Set([...readRecentColors(), ...fallback])).filter(color => /^#[0-9a-f]{6}$/i.test(color)).slice(0, 10)
     recentContainer.replaceChildren()
     for (const color of recent) {
       const swatch = document.createElement('button')
@@ -647,13 +664,6 @@ function hslToHex(hue, saturation, lightness) {
   const m = l - chroma / 2
   const [red, green, blue] = hue < 60 ? [chroma, x, 0] : hue < 120 ? [x, chroma, 0] : hue < 180 ? [0, chroma, x] : hue < 240 ? [0, x, chroma] : hue < 300 ? [x, 0, chroma] : [chroma, 0, x]
   return `#${[red, green, blue].map(channel => Math.round((channel + m) * 255).toString(16).padStart(2, '0')).join('')}`
-}
-
-function rememberColor(color) {
-  if (!/^#[0-9a-f]{6}$/i.test(color)) return
-  const recent = readJson(RECENT_COLORS_KEY, []).filter(item => item !== color)
-  recent.unshift(color)
-  localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(recent.slice(0, 10)))
 }
 
 function readJson(key, fallback) {

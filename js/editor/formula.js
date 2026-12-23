@@ -3,7 +3,7 @@
  */
 import { registerAction } from './actions.js'
 import { findNode } from './model.js'
-import { registerOverlay } from './render.js'
+import { registerOverlay, registerTextDecorator } from './render.js'
 
 const FORMULA_TOKEN_PATTERN = /⟦formula:([^⟧]*)⟧/gu
 const SYMBOL_COMMANDS = Object.freeze({
@@ -106,9 +106,11 @@ export function createInsertFormulaCommand(doc, nodeId, latex) {
       if (!node || !formula) return false
       if (!previous) {
         previous = { text: node.text, richText: node.richText }
+        const space = node.text && !/\s$/u.test(node.text) ? ' ' : ''
         next = {
-          text: `${node.text}${node.text && !/\s$/u.test(node.text) ? ' ' : ''}${token}`,
-          richText: null
+          text: `${node.text}${space}${token}`,
+          // 原本的粗體、顏色留著
+          richText: node.richText ? `${node.richText}${space}${token}` : null
         }
       }
       if (node.text === next.text && node.richText === next.richText) return false
@@ -125,6 +127,36 @@ export function createInsertFormulaCommand(doc, nodeId, latex) {
   }
 }
 
+// 把第 index 個公式換成新的內容；文字和富文字裡的代碼一起換
+export function replaceFormula(source, index, token) {
+  let seen = -1
+  return String(source ?? '').replace(FORMULA_TOKEN_PATTERN, match => (++seen === index ? token : match))
+}
+
+export function createEditFormulaCommand(doc, nodeId, index, latex) {
+  const formula = String(latex ?? '').trim()
+  let previous = null
+  return {
+    description: '修改公式',
+    affectedIds: [nodeId],
+    do: () => {
+      const node = findNode(doc.root, nodeId)
+      if (!node || !formula) return false
+      const token = createFormulaToken(formula)
+      const text = replaceFormula(node.text, index, token)
+      if (text === node.text) return false
+      previous = { text: node.text, richText: node.richText }
+      node.text = text
+      node.richText = node.richText ? replaceFormula(node.richText, index, token) : node.richText
+      return true
+    },
+    undo: () => {
+      const node = findNode(doc.root, nodeId)
+      if (node && previous) Object.assign(node, previous)
+    }
+  }
+}
+
 export function initFormula(ctx) {
   ensurePhaseCStyles()
   const dialog = createFormulaDialog(ctx)
@@ -137,9 +169,21 @@ export function initFormula(ctx) {
     return true
   }
 
+  // 雙擊公式＝改公式，不是進文字編輯
+  document.addEventListener('dblclick', event => {
+    const host = event.target.closest?.('.mind-node .phasec-formula-host')
+    if (!host) return
+    event.preventDefault()
+    event.stopImmediatePropagation()
+    const element = host.closest('.mind-node')
+    const index = Array.from(element.querySelectorAll('.phasec-formula-host')).indexOf(host)
+    dialog.open({ nodeId: element.dataset.nodeId, token: host.dataset.formulaToken, index })
+  }, { capture: true })
+
   registerAction('insertFormula', open)
   // DELTA 插入選單在 C2 前已使用 formula 名稱，保留 alias 接上正式 action。
   registerAction('formula', open)
+  registerTextDecorator(decorateFormulaText)
   registerOverlay(overlayCtx => decorateFormulaNodes(overlayCtx))
 
   document.addEventListener('click', event => {
@@ -279,20 +323,32 @@ function decorateFormulaNodes({ nodesLayer, nodeLookup }) {
     if (!record.node.text.includes('⟦formula:')) continue
     const textElement = nodesLayer.querySelector(`.mind-node[data-node-id="${cssEscape(id)}"] > .mind-node__text`)
     if (!textElement) continue
-    const parts = splitFormulaTokens(record.node.text)
-    if (!parts.some(part => part.type === 'formula')) continue
+    decorateFormulaText(textElement)
+  }
+}
+
+// 只換掉含代碼的文字節點，粗體、顏色等格式留著
+function decorateFormulaText(textElement) {
+  if (!textElement.textContent.includes('⟦formula:')) return
+  const walker = document.createTreeWalker(textElement, NodeFilter.SHOW_TEXT)
+  const targets = []
+  while (walker.nextNode()) if (walker.currentNode.data.includes('⟦formula:')) targets.push(walker.currentNode)
+  for (const node of targets) {
     const fragment = document.createDocumentFragment()
-    for (const part of parts) {
+    for (const part of splitFormulaTokens(node.data)) {
       if (part.type === 'text') {
         fragment.append(document.createTextNode(part.value))
         continue
       }
       const wrapper = document.createElement('span')
       wrapper.className = 'phasec-formula-host'
+      // 打字時整塊不可編輯：游標進不去、Backspace 一次刪掉整個公式；存檔時換回原本的代碼
+      wrapper.contentEditable = 'false'
+      wrapper.dataset.formulaToken = part.token
       wrapper.innerHTML = renderLatexToHtml(part.value)
       fragment.append(wrapper)
     }
-    textElement.replaceChildren(fragment)
+    node.replaceWith(fragment)
   }
 }
 
@@ -307,7 +363,7 @@ function splitFormulaTokens(source) {
     } catch {
       // 損壞 token 仍以原始內容 fallback，不讓整個節點 render 失敗。
     }
-    parts.push({ type: 'formula', value: formula })
+    parts.push({ type: 'formula', value: formula, token: match[0] })
     cursor = match.index + match[0].length
   }
   if (cursor < source.length) parts.push({ type: 'text', value: source.slice(cursor) })
@@ -389,17 +445,26 @@ function createFormulaDialog(ctx) {
   cancel.addEventListener('click', () => dialog.close('cancel'))
   form.addEventListener('submit', event => {
     event.preventDefault()
-    const nodeId = ctx.selection.primaryId
-    const command = createInsertFormulaCommand(ctx.doc, nodeId, input.value)
+    const command = editing
+      ? createEditFormulaCommand(ctx.doc, editing.nodeId, editing.index, input.value)
+      : createInsertFormulaCommand(ctx.doc, ctx.selection.primaryId, input.value)
+    const done = editing ? '公式已更新' : '公式已插入'
     if (ctx.manager.execute(command)) {
-      ctx.notify?.('公式已插入')
+      ctx.notify?.(done)
       dialog.close('insert')
-    }
+    } else if (editing) dialog.close('cancel')
   })
 
+  let editing = null
+
   return {
-    open() {
-      input.value = ''
+    open(target = null) {
+      editing = target
+      let latex = target ? target.token.slice('⟦formula:'.length, -1) : ''
+      try { latex = decodeURIComponent(latex) } catch { /* 壞掉的代碼照原樣讓他改 */ }
+      input.value = latex
+      title.textContent = target ? '編輯公式' : '插入公式'
+      insert.textContent = target ? '更新' : '插入'
       updatePreview()
       if (!dialog.open) dialog.showModal()
       queueMicrotask(() => input.focus())

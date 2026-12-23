@@ -261,6 +261,60 @@
   text-align: center;
 }
 
+/* 版本面板的「放大看內容」和唯讀大畫面 */
+.history-preview__view {
+  min-height: 34px;
+  border: 1px solid var(--phasec-border);
+  border-radius: 9px;
+  color: var(--phasec-text);
+  background: #fff;
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+dialog.version-preview { color: #1f2937; background: #f5f7fa; }
+
+.version-preview__head,
+.version-preview__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 8px 14px;
+  background: #fff;
+  font-size: 14px;
+}
+
+.version-preview__legend {
+  padding-top: 0;
+  border-bottom: 1px solid #dde4ec;
+  font-size: 12px;
+}
+
+.version-legend { padding: 3px 8px; border: 2px solid transparent; border-radius: 6px; }
+.version-legend:empty { display: none; }
+.version-legend--added { border-color: #15803d; background: #bbf7d0; }
+.version-legend--changed { border: 2px dashed #b45309; background: #fde68a; }
+.version-legend--removed { border-color: #b91c1c; background: #fee2e2; }
+
+.version-preview__confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 10px 14px;
+  border-top: 2px solid #b45309;
+  background: #fff7ed;
+}
+
+.version-preview__confirm[hidden] { display: none; }
+.version-preview__confirm p { flex: 1 1 260px; margin: 0; font-size: 14px; line-height: 1.6; }
+.version-preview__confirm button { min-height: 40px; padding: 0 14px; }
+.version-preview .viewer-bar { border-top: 1px solid #dde4ec; background: #fff; }
+.version-preview .viewer-bar .phasec-primary-button { border-color: transparent; color: #fff; background: #f17e2e; }
+
 .phasec-empty {
   margin: 18px 10px;
   color: var(--phasec-muted);

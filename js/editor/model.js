@@ -12,6 +12,7 @@ export const LAYOUTS = Object.freeze([
   'tree-left',
   'tree-right',
   'timeline-h',
+  'timeline-v',
   'fishbone'
 ])
 
@@ -225,7 +226,11 @@ export function walkNodes(root, visitor, options = {}) {
   const includeHidden = options.includeHidden !== false
   const visit = (node, parent, depth, index) => {
     visitor(node, parent, depth, index)
-    if (!includeHidden && node.collapsed) return
+    if (!includeHidden && node.collapsed) {
+      // 中心主題收合只收它這張圖；掛在它底下的獨立心智圖照樣看得到
+      if (!parent) node.children.forEach((child, childIndex) => { if (getFloatingMeta(child)) visit(child, node, depth + 1, childIndex) })
+      return
+    }
     node.children.forEach((child, childIndex) => visit(child, node, depth + 1, childIndex))
   }
   visit(root, null, 0, 0)
@@ -326,6 +331,23 @@ export function findNodeContext(root, id) {
   found.semanticDepth = independent ? found.depth - 1 : found.depth
   found.mapRootId = independent ? independent.id : root.id
   return found
+}
+
+// 一次操作要查很多節點時用：走一次樹，每個 id 拿到跟 findNodeContext 一樣的內容。
+// 逐個呼叫 findNodeContext 是「選取數 × 節點數」，500 個全選會卡住。
+export function indexNodes(root) {
+  const index = new Map()
+  const visit = (node, parent, depth, position, branch) => {
+    const independent = branch && getFloatingMeta(branch) ? branch : null
+    index.set(node.id, {
+      node, parent, depth, index: position,
+      semanticDepth: independent ? depth - 1 : depth,
+      mapRootId: independent ? independent.id : root.id
+    })
+    node.children.forEach((child, childIndex) => visit(child, node, depth + 1, childIndex, branch || child))
+  }
+  visit(root, null, 0, 0, null)
+  return index
 }
 
 export function isDescendant(root, ancestorId, candidateId) {

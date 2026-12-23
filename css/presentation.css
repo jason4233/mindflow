@@ -5,47 +5,67 @@ body.is-presentation-mode {
   background: #070b14;
 }
 
-body.is-presentation-mode .editor-toolbar,
-body.is-presentation-mode .sidepanel,
-body.is-presentation-mode .zoom-controls,
-body.is-presentation-mode .text-toolbar,
-body.is-presentation-mode .feature-popover,
-body.is-presentation-mode .feature-drawer,
-body.is-presentation-mode dialog {
+.presentation-ui[hidden],
+.presentation-ui [hidden],
+.presentation-start-menu[hidden],
+.presentation-start-menu p[hidden] {
   display: none !important;
 }
 
-body.is-presentation-mode .editor-shell,
-body.is-presentation-mode .canvas {
-  inset: 0;
-  width: 100%;
-  height: 100vh;
+/* 演示畫面只留內容和頁碼：編輯用的浮動元件、提示、把手一律收掉 */
+body.is-presentation-mode :is(
+  .editor-toolbar, .sidepanel, .zoom-controls, .text-toolbar, .feature-popover, .feature-drawer, dialog,
+  .find-replace-panel, .phasec-drawer,
+  .viewmode-control, .viewmode-menu, .minimap-panel, .outline-pane, .split-screen-panel, .split-screen-divider,
+  .touch-node-actions, .mobile-bottom-toolbar, .context-menu, .presentation-start-menu,
+  .feature-toast, .fix2-toast, [data-mindflow-banner],
+  .selection-rectangle, .drop-indicator, .collapse-control, .node-width-handle, .node-image__resize,
+  .node-image__delete, .relation-handles-layer, .relation-handles, .summary-boundary
+),
+body.is-presentation-mode .mind-node.is-selected::before {
+  display: none !important;
 }
 
 body.is-presentation-mode .canvas {
-  background: radial-gradient(circle at 50% 42%, #172033 0%, #0b1220 58%, #050811 100%) !important;
+  position: fixed !important;
+  z-index: 90;
+  inset: 0 !important;
+  width: 100% !important;
+  height: 100% !important;
   cursor: pointer;
+  touch-action: none;
 }
 
-body.is-presentation-mode .connections-layer {
-  opacity: .2;
-  filter: saturate(.75);
+body.is-presentation-mode[data-presentation-bg="dark"] .canvas {
+  background: radial-gradient(circle at 50% 42%, #172033 0%, #0b1220 58%, #050811 100%) !important;
+}
+
+body.is-presentation-mode[data-presentation-bg="light"] .canvas {
+  background: #fff !important;
+}
+
+body.is-presentation-mode :is(.mind-node, .connection-path, .summary-node, .summary-bracket, .relation-overlay) {
   transition: opacity 180ms ease;
-}
-
-body.is-presentation-mode .mind-node {
-  transition: opacity 180ms ease, filter 180ms ease, transform 180ms ease;
-}
-
-body.is-presentation-mode .mind-node.is-presentation-muted {
-  opacity: .045;
-  filter: grayscale(.8);
-  pointer-events: none;
 }
 
 body.is-presentation-mode .mind-node.is-presentation-visible {
   opacity: 1;
-  filter: drop-shadow(0 12px 24px rgb(0 0 0 / 30%));
+  filter: drop-shadow(0 12px 24px rgb(0 0 0 / 18%));
+}
+
+body.is-presentation-mode :is(.mind-node, .summary-node).is-presentation-muted {
+  opacity: .07;
+  filter: grayscale(.8);
+  pointer-events: none;
+}
+
+body.is-presentation-mode :is(.connection-path, .summary-bracket, .relation-overlay).is-presentation-muted {
+  opacity: .08;
+  pointer-events: none;
+}
+
+body.is-presentation-mode .presentation-ink {
+  color: var(--presentation-ink) !important;
 }
 
 .presentation-ui {
@@ -56,18 +76,51 @@ body.is-presentation-mode .mind-node.is-presentation-visible {
   pointer-events: none;
 }
 
-.presentation-caption {
+.presentation-note {
   position: absolute;
-  top: 22px;
+  right: 16px;
+  bottom: 62px;
+  padding: 6px 11px;
+  border-radius: 8px;
+  color: #e2e8f0;
+  background: rgb(8 15 28 / 78%);
+  font: 600 12px/1.4 "Segoe UI", "Noto Sans TC", sans-serif;
+}
+
+.presentation-card {
+  position: absolute;
+  bottom: 72px;
   left: 50%;
-  max-width: min(70vw, 720px);
-  overflow: hidden;
-  color: rgb(248 250 252 / 82%);
-  font: 650 13px/1.4 "Segoe UI", "Noto Sans TC", sans-serif;
-  letter-spacing: .03em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  width: min(520px, 90vw);
+  max-height: 50vh;
+  overflow: auto;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: rgb(15 23 42 / 96%);
+  font: 500 16px/1.6 "Segoe UI", "Noto Sans TC", sans-serif;
+  white-space: pre-wrap;
+  pointer-events: auto;
   transform: translateX(-50%);
+}
+
+[data-presentation-count] {
+  font: 600 13px/1 "Segoe UI", "Noto Sans TC", sans-serif;
+  white-space: nowrap;
+}
+
+.presentation-bar {
+  display: block;
+  width: min(220px, 40vw);
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: rgb(255 255 255 / 24%);
+}
+
+.presentation-bar i {
+  display: block;
+  height: 100%;
+  background: #f17e2e;
 }
 
 .presentation-progress {
@@ -135,9 +188,76 @@ body.is-presentation-mode .mind-node.is-presentation-visible {
   background: rgb(255 255 255 / 9%);
 }
 
+.presentation-menu.is-bar {
+  bottom: 70px;
+  left: 50%;
+  display: flex;
+  min-width: 0;
+  white-space: nowrap;
+  transform: translateX(-50%);
+}
+
+.presentation-menu.is-bar button {
+  width: auto;
+  padding: 13px 16px;
+  font-size: 14px;
+  text-align: center;
+}
+
+.presentation-menu.is-bar [data-presentation-action="from-current"] {
+  display: none;
+}
+
+.presentation-menu-button {
+  width: 20px;
+  min-width: 20px;
+  margin-left: -6px;
+  font-size: 11px;
+}
+
+.presentation-start-menu {
+  position: fixed;
+  z-index: 120;
+  min-width: 180px;
+  padding: 6px;
+  border: 1px solid #e3e8ef;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 34px rgb(31 41 55 / 18%);
+}
+
+.presentation-start-menu button {
+  display: block;
+  width: 100%;
+  padding: 9px 11px;
+  border: 0;
+  border-radius: 6px;
+  color: #253044;
+  text-align: left;
+  background: transparent;
+  font: 600 13px/1.3 "Segoe UI", "Noto Sans TC", sans-serif;
+  cursor: pointer;
+}
+
+.presentation-start-menu button:hover:not(:disabled) {
+  background: #f1f5f9;
+}
+
+.presentation-start-menu button:disabled {
+  color: #9aa5b5;
+  cursor: default;
+}
+
+.presentation-start-menu p {
+  margin: 4px 0 2px;
+  padding: 0 11px;
+  color: #64748b;
+  font: 500 12px/1.4 "Segoe UI", "Noto Sans TC", sans-serif;
+}
+
 @media (prefers-reduced-motion: reduce) {
   body.is-presentation-mode .mind-node,
-  body.is-presentation-mode .connections-layer,
+  body.is-presentation-mode .connection-path,
   .presentation-progress button {
     transition-duration: 0ms;
   }

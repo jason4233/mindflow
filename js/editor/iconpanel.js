@@ -2,8 +2,9 @@
  * Icon 分頁、原創 SVG 圖示、emoji/符號與 manifest 貼紙插入。
  */
 import { registerAction } from './actions.js'
-import { findNode, structuredCloneSafe } from './model.js'
+import { findNode, indexNodes, structuredCloneSafe } from './model.js'
 import { registerOverlay } from './render.js'
+import { iconStripSize } from './icon-strip.js'
 
 const PRIORITY_COLORS = ['#ef4444', '#f97316', '#f59e0b', '#84cc16', '#22c55e', '#14b8a6', '#3b82f6', '#8b5cf6', '#ec4899']
 const PROGRESS_VALUES = [0, 12.5, 25, 37.5, 50, 62.5, 75, 100]
@@ -45,6 +46,42 @@ export function toggleNodeIconCommand(doc, nodeId, category, value) {
     undo: () => {
       const node = findNode(doc.root, nodeId)
       if (node && previous) node.icons = structuredCloneSafe(previous)
+    }
+  }
+}
+
+// 多選：全部都有才一起拿掉，否則全部換成這個；一次復原。
+export function setNodesIconCommand(doc, nodeIds, category, value) {
+  const token = `${category}:${value}`
+  let records = null
+  return {
+    description: '切換節點圖示',
+    affectedIds: nodeIds.slice(),
+    do: () => {
+      const index = indexNodes(doc.root)
+      if (!records) {
+        const nodes = nodeIds.map(id => index.get(id)?.node).filter(Boolean)
+        const remove = nodes.length > 0 && nodes.every(node => node.icons?.includes(token))
+        records = nodes.map(node => {
+          const previous = structuredCloneSafe(node.icons || [])
+          const next = remove
+            ? previous.filter(item => item !== token)
+            : previous.includes(token) ? previous : [...previous.filter(item => !item.startsWith(`${category}:`)), token]
+          return { id: node.id, previous, next }
+        }).filter(record => JSON.stringify(record.previous) !== JSON.stringify(record.next))
+      }
+      for (const record of records) {
+        const node = index.get(record.id)?.node
+        if (node) node.icons = structuredCloneSafe(record.next)
+      }
+      return records.length > 0
+    },
+    undo: () => {
+      const index = indexNodes(doc.root)
+      for (const record of records) {
+        const node = index.get(record.id)?.node
+        if (node) node.icons = structuredCloneSafe(record.previous)
+      }
     }
   }
 }
@@ -95,8 +132,8 @@ export function attachNodeStickerCommand(doc, nodeId, sticker) {
   let previous = null
   return {
     description: '附加節點貼紙',
-    do: () => {
-      const node = findNode(doc.root, nodeId)
+    do: index => {
+      const node = index ? index.get(nodeId)?.node : findNode(doc.root, nodeId)
       if (!node || !sticker?.id || !sticker?.file) return false
       if (!previous) {
         previous = {
@@ -120,13 +157,32 @@ export function attachNodeStickerCommand(doc, nodeId, sticker) {
       node.icons = icons
       return changed
     },
-    undo: () => {
-      const node = findNode(doc.root, nodeId)
+    undo: index => {
+      const node = index ? index.get(nodeId)?.node : findNode(doc.root, nodeId)
       if (!node || !previous) return
       if (previous.hasImage) node.image = cloneOptional(previous.image)
       else delete node.image
       if (previous.icons === undefined) delete node.icons
       else node.icons = cloneOptional(previous.icons)
+    }
+  }
+}
+
+// 多個節點套同一張貼紙：一次走訪、一次復原
+function attachStickersCommand(doc, nodeIds, sticker) {
+  const commands = nodeIds.map(id => attachNodeStickerCommand(doc, id, sticker))
+  let changed = []
+  return {
+    description: '附加節點貼紙',
+    affectedIds: nodeIds.slice(),
+    do: () => {
+      const index = indexNodes(doc.root)
+      changed = commands.filter(command => command.do(index) !== false)
+      return changed.length > 0
+    },
+    undo: () => {
+      const index = indexNodes(doc.root)
+      changed.forEach(command => command.undo(index))
     }
   }
 }
@@ -137,6 +193,7 @@ export function initializeIconPanel(ctx) {
   const stickerMap = new Map()
   buildIconPanel(view, ctx, stickerMap)
   registerOverlay(overlayCtx => decorateNodeIcons(overlayCtx, stickerMap))
+  initializeIconMenu(ctx)
 
   const showSection = section => {
     ctx.sidepanel.showTab('icon')
@@ -268,17 +325,27 @@ async function loadStickers(view, stickerMap, ctx) {
   }
 }
 
-function applyIcon(ctx, category, value, stickerMap = new Map()) {
-  const id = ctx.selection.primaryId
-  if (!id) { ctx.notify('請先選取節點'); return false }
+export function applyIcon(ctx, category, value, stickerMap = new Map()) {
+  const ids = ctx.selection.getSelectedIds()
+  if (ids.length === 0) { ctx.notify('請先選取節點'); return false }
   if (category === 'sticker') {
     const sticker = stickerMap.get(value)
     if (!sticker) { ctx.notify('找不到這張貼紙'); return false }
-    const changed = ctx.manager.execute(attachNodeStickerCommand(ctx.doc, id, sticker))
-    if (changed) ctx.notify(`已附加「${sticker.name}」貼紙`)
+    // 多選時不蓋掉照片（貼紙換貼紙照舊）；單選是指名要換，照舊
+    const index = indexNodes(ctx.doc.root)
+    const hasPhoto = id => {
+      const image = index.get(id)?.node.image
+      return Boolean(image?.src) && !isStickerImage(image)
+    }
+    const targets = ids.length > 1 ? ids.filter(id => !hasPhoto(id)) : ids
+    const skipped = ids.length - targets.length
+    const kept = skipped ? `${skipped} 個節點已有照片，沒有蓋掉` : ''
+    const changed = ctx.manager.execute(attachStickersCommand(ctx.doc, targets, sticker))
+    const done = changed ? `已附加「${sticker.name}」貼紙` : ''
+    if (done || kept) ctx.notify([done, kept].filter(Boolean).join('，'))
     return changed
   }
-  return ctx.manager.execute(toggleNodeIconCommand(ctx.doc, id, category, value))
+  return ctx.manager.execute(setNodesIconCommand(ctx.doc, ids, category, value))
 }
 
 function refreshActiveIcons(view, ctx) {
@@ -291,6 +358,98 @@ function refreshActiveIcons(view, ctx) {
     button.classList.toggle('is-active', active)
     button.setAttribute('aria-pressed', String(active))
   })
+}
+
+// 換成同類的另一個（value），或拿掉（value 是 null）
+export function replaceNodeIconCommand(doc, nodeId, token, value) {
+  let previous = null
+  return {
+    description: value === null ? '移除圖示' : '更換圖示',
+    affectedIds: [nodeId],
+    do: () => {
+      const node = findNode(doc.root, nodeId)
+      if (!node?.icons?.includes(token)) return false
+      const next = value === null ? null : `${token.split(':')[0]}:${value}`
+      if (next === token) return false
+      previous = structuredCloneSafe(node.icons)
+      node.icons = node.icons.flatMap(item => item !== token ? (item === next ? [] : [item]) : next ? [next] : [])
+      return true
+    },
+    undo: () => { findNode(doc.root, nodeId).icons = structuredCloneSafe(previous) }
+  }
+}
+
+const ICON_CHOICES = {
+  priority: () => PRIORITY_COLORS.map((_, index) => [String(index + 1), createPrioritySvg(index + 1, 22)]),
+  progress: () => PROGRESS_VALUES.map(value => [String(value), createProgressSvg(value, 22)]),
+  flag: () => FLAGS.map(([id]) => [id, createFlagSvg(id, 22)]),
+  emoji: () => EMOJIS.map(value => [value, value]),
+  symbol: () => SYMBOLS.map(value => [value, value])
+}
+
+// 點節點上的圖示：跳出更換／移除的小選單
+function initializeIconMenu(ctx) {
+  const menu = document.createElement('div')
+  menu.className = 'icon-menu'
+  menu.hidden = true
+  menu.setAttribute('role', 'menu')
+  menu.setAttribute('aria-label', '更換或移除圖示')
+  document.body.append(menu)
+  let target = null
+  const close = () => { menu.hidden = true }
+
+  const open = (icon, nodeId) => {
+    const token = icon.dataset.iconToken
+    const category = token.split(':')[0]
+    target = { nodeId, token }
+    const grid = document.createElement('div')
+    grid.className = 'icon-menu__grid'
+    grid.append(...ICON_CHOICES[category]().map(([value, content]) => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.iconChoice = value
+      button.innerHTML = content
+      button.setAttribute('aria-label', `換成 ${value}`)
+      button.classList.toggle('is-active', token === `${category}:${value}`)
+      return button
+    }))
+    const remove = document.createElement('button')
+    remove.type = 'button'
+    remove.className = 'icon-menu__remove is-danger'
+    remove.textContent = '移除圖示'
+    menu.replaceChildren(grid, remove)
+    const at = icon.getBoundingClientRect()
+    menu.hidden = false
+    menu.style.left = '0px'
+    menu.style.top = '0px'
+    const rect = menu.getBoundingClientRect()
+    menu.style.left = `${Math.max(8, Math.min(window.innerWidth - rect.width - 8, at.left))}px`
+    const below = at.bottom + 6
+    menu.style.top = `${Math.max(8, below + rect.height > window.innerHeight - 8 ? at.top - rect.height - 6 : below)}px`
+  }
+
+  ctx.elements.nodesLayer.addEventListener('click', event => {
+    const icon = event.target.closest('[data-icon-token]')
+    if (!icon || event.ctrlKey || event.metaKey || event.shiftKey) return
+    // 正在指定關聯線目標、套格式刷、演示中：照原本的點節點
+    if (ctx.elements.canvas.matches('.is-relation-picking, .is-format-painting') || document.body.matches('.is-presentation-mode, .is-multiselect')) return
+    const nodeId = icon.closest('.mind-node').dataset.nodeId
+    event.stopPropagation()
+    ctx.selection.set([nodeId])
+    open(ctx.elements.nodesLayer.querySelector(`[data-node-id="${cssEscape(nodeId)}"] [data-icon-token="${cssEscape(icon.dataset.iconToken)}"]`) || icon, nodeId)
+  }, true)
+  ctx.elements.nodesLayer.addEventListener('dblclick', event => {
+    if (event.target.closest('[data-icon-token]')) event.stopPropagation()
+  }, true)
+  menu.addEventListener('click', event => {
+    const button = event.target.closest('button')
+    if (!button) return
+    close()
+    ctx.manager.execute(replaceNodeIconCommand(ctx.doc, target.nodeId, target.token, button.dataset.iconChoice ?? null))
+  })
+  window.addEventListener('pointerdown', event => { if (!menu.hidden && !menu.contains(event.target)) close() }, true)
+  ctx.featureHandlers.escape.push(close)
+  document.addEventListener('keydown', event => { if (event.key === 'Escape') close() })
 }
 
 function decorateNodeIcons({ doc, positions, nodesLayer, nodeLookup }, stickerMap) {
@@ -323,9 +482,16 @@ function decorateNodeIcons({ doc, positions, nodesLayer, nodeLookup }, stickerMa
       else if (category === 'flag') icon.innerHTML = createFlagSvg(value, 20)
       else if (category === 'emoji' || category === 'symbol') icon.textContent = value
       else continue
+      icon.dataset.iconToken = token
+      icon.title = '點一下更換或移除'
       strip.append(icon)
     }
-    if (strip.childElementCount) element.append(strip)
+    if (!strip.childElementCount) continue
+    // 圖示排在文字左邊：左邊讓出位置
+    const padding = parseFloat(element.style.paddingLeft) || 0
+    strip.style.left = `${padding}px`
+    element.style.paddingLeft = `${padding + iconStripSize(node).w}px`
+    element.append(strip)
   }
 }
 

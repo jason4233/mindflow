@@ -11,45 +11,34 @@ html.mindflow-touch .mind-node {
   user-select: none;
 }
 
-.touch-node-actions {
-  position: absolute;
-  z-index: 68;
-  display: flex;
-  gap: 6px;
-  padding: 5px;
-  border: 1px solid rgb(226 232 240 / 94%);
-  border-radius: 14px;
-  background: rgb(255 255 255 / 96%);
-  box-shadow: 0 9px 24px rgb(15 23 42 / 18%);
-  backdrop-filter: blur(14px) saturate(150%);
+.mind-node.is-touch-held {
+  transform: scale(1.08);
+  box-shadow: 0 0 0 4px rgb(241 126 46 / 45%), 0 10px 24px rgb(15 23 42 / 24%);
 }
 
-.touch-node-actions[hidden] {
-  display: none;
+/* 拖著的影子往上提，不要整個被手指蓋住 */
+.drag-ghost.drag-ghost--touch { transform: translate(-50%, -150%); }
+
+.drop-hint {
+  position: fixed;
+  z-index: 1000;
+  top: calc(env(safe-area-inset-top, 0px) + 60px);
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 24px);
+  padding: 8px 14px;
+  border-radius: 999px;
+  color: #fff;
+  background: rgb(31 41 55 / 92%);
+  font-size: 14px;
+  white-space: nowrap;
+  pointer-events: none;
 }
 
-.touch-node-actions button {
-  min-width: 76px;
-  min-height: 44px;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 10px;
-  color: #9a481d;
-  background: #fff2e8;
-  font: inherit;
-  font-size: 13px;
-  font-weight: 700;
-  touch-action: manipulation;
-}
-
-.touch-node-actions button:active {
-  background: #ffe1cc;
-}
-
-.touch-node-actions button:disabled {
-  color: #94a3b8;
-  background: #f1f5f9;
-}
+.mobile-node-toolbar,
+.mobile-more-sheet,
+.mobile-typing-keys,
+.mobile-text-section { display: none; }
 
 /* === C1 MOBILE TOUCH GESTURES END === */
 
@@ -369,3 +358,118 @@ body.is-mobile-chrome.dashboard-page .search-result {
 }
 
 /* === C2 MOBILE CHROME LAYOUT END === */
+
+body.is-mobile-chrome .node-toolbar--colors { width: auto; bottom: calc(max(var(--mobile-keyboard-inset, 0px), 70px) + 60px) !important; overflow: visible; }
+
+/* ── 手機：選到節點時，底部換成節點動作列 ── */
+body.is-mobile-chrome.has-node-selection:not(.is-multiselect) .mobile-bottom-toolbar { visibility: hidden; }
+
+body.is-mobile-chrome.has-node-selection .mobile-node-toolbar {
+  position: fixed;
+  z-index: 70;
+  right: 8px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 8px);
+  left: 8px;
+  min-height: 58px;
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  padding: 5px;
+  border: 1px solid rgb(226 232 240 / 92%);
+  border-radius: 16px;
+  background: rgb(255 255 255 / 97%);
+  box-shadow: 0 12px 34px rgb(15 23 42 / 20%);
+}
+
+/* 大綱模式畫布藏起來，照舊用原本那條 */
+body.is-mobile-chrome:has(#canvas[hidden]) .mobile-node-toolbar,
+body.is-mobile-chrome:has(#canvas[hidden]) .mobile-more-sheet { display: none; }
+body.is-mobile-chrome:has(#canvas[hidden]) .mobile-bottom-toolbar { visibility: visible; }
+body.is-presentation-mode .mobile-node-toolbar,
+body.is-presentation-mode .mobile-more-sheet { display: none !important; }
+
+.mobile-node-toolbar button,
+.mobile-more-sheet button,
+.mobile-typing-keys button {
+  min-height: 46px;
+  padding: 4px 2px;
+  border: 0;
+  border-radius: 10px;
+  color: #9a481d;
+  background: #fff2e8;
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+
+.mobile-node-toolbar button:active,
+.mobile-more-sheet button:active { background: #ffe1cc; }
+.mobile-node-toolbar button:disabled { color: #94a3b8; background: #f1f5f9; }
+
+body.is-mobile-chrome .mobile-more-sheet:not([hidden]) {
+  position: fixed;
+  z-index: 71;
+  right: 8px;
+  bottom: calc(env(safe-area-inset-bottom, 0px) + 74px);
+  left: 8px;
+  max-height: calc(100dvh - 150px);
+  overflow-y: auto;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(96px, 1fr));
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid rgb(226 232 240 / 92%);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 12px 34px rgb(15 23 42 / 24%);
+}
+
+/* ── 手機打字：只留打字列，其他浮動列全部收起 ── */
+body.is-mobile-chrome:has(.mind-node.is-editing) :is(.mobile-bottom-toolbar, .mobile-node-toolbar, .mobile-more-sheet, .zoom-controls, .viewmode-control, .minimap-panel, .node-toolbar) {
+  display: none !important;
+}
+
+body.is-mobile-chrome #text-toolbar {
+  bottom: calc(var(--mobile-keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px) + 8px) !important;
+  justify-content: flex-start;
+  touch-action: pan-x;
+}
+
+body.is-mobile-chrome #text-toolbar > * { flex-shrink: 0; touch-action: pan-x; }
+
+body.is-mobile-chrome .mobile-typing-keys:not([hidden]) { display: flex; gap: 4px; }
+body.is-mobile-chrome .mobile-typing-keys button { min-width: 62px; min-height: 44px; }
+
+/* ── 手機：收合鈕一直看得到，點的範圍至少 44 ── */
+body.is-mobile-chrome .mind-node .collapse-control { opacity: 1; }
+body.is-mobile-chrome .collapse-control::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: calc(44px / var(--zoom, 1));
+  height: calc(44px / var(--zoom, 1));
+  transform: translateY(-50%);
+}
+
+/* 點按範圍只往外長，不蓋到自己的節點 */
+body.is-mobile-chrome .mind-node[data-side="left"] .collapse-control::after { right: 0; left: auto; }
+
+/* ── 手機：樣式面板從下面拉起，改了馬上看得到 ── */
+body.is-mobile-chrome .sidepanel:has([data-panel-tab="style"].is-active) { top: auto; height: 55dvh; border-top: 1px solid #e2e8f0; border-radius: 16px 16px 0 0; }
+body.is-mobile-chrome .sidepanel:has([data-panel-tab="style"].is-active) .sidepanel-header { height: 50px; padding-top: 0; }
+body.is-mobile-chrome .sidepanel:has([data-panel-tab="style"].is-active) .sidepanel-content { height: calc(55dvh - 50px); }
+body.is-mobile-chrome .sidepanel.is-collapsed:has([data-panel-tab="style"].is-active) { transform: translateY(100%); }
+
+body.is-mobile-chrome .mobile-text-section { display: block; }
+.mobile-text-section .mobile-text-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.mobile-text-section button { min-width: 44px; min-height: 44px; border: 1px solid #e2e8f0; border-radius: 10px; background: #fff; font: inherit; font-size: 20px; }
+.mobile-text-section button[data-color] { background: var(--swatch); }
+.mobile-text-section select { flex: 1; min-height: 44px; }
+.mobile-text-section input[type="color"] { width: 44px; height: 44px; }
+.mobile-text-section output { min-width: 56px; text-align: center; font-weight: 700; }
+
+/* 拖節點找落點時，放大的範圍不能蓋住旁邊的節點 */
+body.is-mobile-chrome:has(.drag-ghost) .collapse-control::after { display: none; }

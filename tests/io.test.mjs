@@ -116,7 +116,7 @@ test('原生 JSON export→import 完整深度相等且不修改來源', () => {
 test('TXT 縮排大綱保留樹深、空文字與特殊字元', () => {
   const doc = fixtureDoc()
   doc.root.collapsed = false
-  const txt = exportDocumentTxt(doc)
+  const txt = exportDocumentTxt(doc, { own: true })
   const restored = importDocumentTxt(txt)
 
   assert.deepEqual(textTree(restored.root), textTree(doc.root))
@@ -128,7 +128,7 @@ test('TXT 縮排大綱保留樹深、空文字與特殊字元', () => {
 test('Markdown export→import 保留完整文字樹', () => {
   const doc = fixtureDoc()
   doc.root.collapsed = false
-  const markdown = exportDocumentMarkdown(doc)
+  const markdown = exportDocumentMarkdown(doc, { own: true })
   const restored = importDocumentMarkdown(markdown)
 
   assert.ok(markdown.startsWith('# 中心 & <Root>\n\n- 分支 A'))
@@ -171,7 +171,7 @@ test('320 層大綱可迭代匯出與匯入，不截斷深度', () => {
     cursor = child
   }
   const doc = { ...fixtureDoc(), id: 'doc-deep', root }
-  const restored = importDocumentTxt(exportDocumentTxt(doc))
+  const restored = importDocumentTxt(exportDocumentTxt(doc, { own: true }))
 
   let count = 1
   cursor = restored.root
@@ -405,7 +405,7 @@ test('多張心智圖的 TXT / Markdown 往返：獨立圖不得被拉平成主�
     ['TXT', exportDocumentTxt, importDocumentTxt],
     ['Markdown', exportDocumentMarkdown, importDocumentMarkdown]
   ]) {
-    const restored = importer(exporter(doc, {}), {})
+    const restored = importer(exporter(doc, { own: true }), {})
     const root = restored.root || restored
     const main = root.children.find(node => node.text === 'MAIN')
     const second = root.children.find(node => node.text === 'SECOND')

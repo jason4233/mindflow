@@ -1,31 +1,37 @@
 /** 首頁文件庫：視圖切換、卡片操作、全文搜尋與範本建立。 */
+import { installImeGuard } from './ime.js'
 import {
+  DOC_KEY_PREFIX,
   createDocument,
   createDocumentThumbnail,
-  deleteDocument,
-  duplicateDocument,
+  getDocumentMeta,
   listDocuments,
   listTrashedDocuments,
-  loadDocument,
-  permanentlyDeleteDocument,
-  renameDocument,
-  restoreDocument,
-  toggleFavorite
+  loadDocument
 } from './store.js'
+import { batchText, documentActions, failureText, runBatch } from './document-actions.mjs'
 import { searchDocuments } from './search.js'
 import {
   createDocumentFromTemplate,
   MIND_FLOW_TEMPLATES,
   TEMPLATE_CATEGORIES
 } from './templates.js'
-import { createId } from './editor/model.js'
+import { createDefaultDoc, createId } from './editor/model.js'
+import { documentToSvg } from './io/export.js'
 import {
-  importDocumentJson,
+  importNativeFile,
   importDocumentMarkdown,
-  importDocumentTxt
+  importDocumentTxt,
+  importTextFile
 } from './io/import.js'
+import { ImportError, LIMITS, READERS, importForeignFile } from './io/formats/index.js'
+import { checkTextSize } from './io/formats/common.js'
+import { GUESS_NOTICE } from './io/decode.js'
+import { saveImportReport } from './editor/importreport.js'
+import { spreadFlagKey } from './editor/spread-maps.js'
 import { getMobileSyncApi, initializeSyncSettings } from './settings.js'
 import { initializeMobileApp } from './mobile-app.mjs'
+import { initMobileChrome } from './editor/mobilechrome.js'
 
 const elements = {
   heading: document.querySelector('#view-heading'),
@@ -52,7 +58,7 @@ const elements = {
 
 const viewCopy = {
   recent: ['你的工作空間', '最近編輯', '快速接續最近的思考。'],
-  documents: ['個人文件庫', '我的心智圖', '所有想法都在這裡，依最近更新排序。'],
+  documents: ['個人文件庫', '我的心智圖', '所有想法都在這裡。'],
   favorites: ['個人文件庫', '我的收藏', '把最常使用的心智圖放在手邊。'],
   trash: ['文件管理', '資源回收筒', '可還原文件，或永久清除不再需要的內容。'],
   templates: ['靈感起點', '範本庫', '8 類原創繁中範本，選一張立即開始。']
@@ -64,10 +70,23 @@ const state = {
   query: '',
   pendingDeleteId: null,
   toastTimer: null,
-  searchTimer: null
+  searchTimer: null,
+  renderedQuery: '',
+  activeResult: 0,
+  selecting: false,
+  selected: new Set(),
+  forgetPlace: false
 }
 
+// 從文件回來要停在原本的地方：只記在這個分頁，重開 App 還是從最近編輯開始
+const PLACE_KEY = 'mindflow.dashboard.place'
+const SORT_KEY = 'mindflow.dashboard.sort'
+const SORTS = [['newest', '最近更新在前'], ['oldest', '最早更新在前'], ['name', '名稱 A 到 Z'], ['name-desc', '名稱 Z 到 A']]
+const byName = new Intl.Collator('zh-Hant', { numeric: true })
+
 const previewCache = new Map()
+// 正在處理的文件：連按兩下只做一次
+const working = new Set()
 const syncSettings = initializeSyncSettings({
   trigger: document.querySelector('#settings-button'),
   statusHost: document.querySelector('.dashboard-sidebar')
@@ -75,13 +94,34 @@ const syncSettings = initializeSyncSettings({
 
 ensurePhaseCStyles()
 initializeImportEntry()
+initMobileChrome()
+const header = initializeListTools()
 bindEvents()
+const place = readPlace()
 render()
+restoreScroll(place)
 initializeMobileApp({
   page: 'dashboard',
   getSyncApi: getMobileSyncApi,
   onBack() {
-    // 返回鍵先退出搜尋，再按才是離開 App
+    // 返回鍵先收抽屜、卡片選單、搜尋、其他分類，回到最近編輯後再按才是離開 App
+    if (document.body.classList.contains('is-dashboard-drawer-open')) {
+      document.querySelector('.dashboard-drawer-backdrop').click()
+      return true
+    }
+    if (document.querySelector('.card-menu[open]')) {
+      closeCardMenus()
+      return true
+    }
+    if (state.selecting) {
+      stopSelecting()
+      return true
+    }
+    if (!elements.search.value && state.view !== 'recent') {
+      state.view = 'recent'
+      render()
+      return true
+    }
     if (!elements.search.value) return false
     state.query = ''
     elements.search.value = ''
@@ -105,6 +145,7 @@ function bindEvents() {
   document.querySelectorAll('[data-view-target]').forEach(button => {
     button.addEventListener('click', () => {
       state.view = button.dataset.viewTarget
+      state.selecting = false
       state.query = ''
       elements.search.value = ''
       elements.clearSearch.hidden = true
@@ -116,13 +157,48 @@ function bindEvents() {
   elements.search.addEventListener('input', () => {
     window.clearTimeout(state.searchTimer)
     state.query = elements.search.value.trim()
+    state.selecting = false
     elements.clearSearch.hidden = !state.query
     state.searchTimer = window.setTimeout(render, 140)
   })
+  installImeGuard(window)
   elements.search.addEventListener('keydown', event => {
     if (event.key === 'Escape' && elements.search.value) clearSearch()
+    else if (['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key) && elements.search.value.trim()) {
+      event.preventDefault()
+      // 打完字馬上按：清單還沒換，先換好才選得對
+      window.clearTimeout(state.searchTimer)
+      state.query = elements.search.value.trim()
+      elements.clearSearch.hidden = false
+      if (state.query !== state.renderedQuery) {
+        render()
+        if (event.key !== 'Enter') return
+      }
+      const results = elements.documentGrid.querySelectorAll('.search-result__open')
+      if (event.key === 'Enter') results[state.activeResult]?.click()
+      else markActiveResult(state.activeResult + (event.key === 'ArrowDown' ? 1 : -1))
+    }
   })
   elements.clearSearch.addEventListener('click', clearSearch)
+
+  document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return
+    const menu = document.querySelector('.card-menu[open]')
+    if (menu) {
+      event.preventDefault()
+      menu.open = false
+      menu.querySelector('summary').focus()
+    } else if (state.selecting && !document.querySelector('dialog[open]')) {
+      event.preventDefault()
+      stopSelecting()
+    }
+  })
+  elements.documentGrid.addEventListener('click', toggleFromClick, true)
+  window.addEventListener('pagehide', savePlace)
+  document.querySelector('.brand-lockup')?.addEventListener('click', () => {
+    state.forgetPlace = true
+    try { sessionStorage.removeItem(PLACE_KEY) } catch { /* 記不了就算了 */ }
+  })
 
   document.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') {
@@ -136,20 +212,46 @@ function bindEvents() {
   })
 
   elements.confirmDialog.addEventListener('close', () => {
-    if (elements.confirmDialog.returnValue === 'confirm' && state.pendingDeleteId) {
-      const removed = permanentlyDeleteDocument(state.pendingDeleteId)
-      state.pendingDeleteId = null
-      if (removed) showToast('文件已永久刪除。')
-      render()
-    } else {
-      state.pendingDeleteId = null
-    }
+    const id = state.pendingDeleteId
+    state.pendingDeleteId = null
+    if (elements.confirmDialog.returnValue === 'confirm' && id) deleteForever(id)
   })
 }
+
+/** 對一份文件做一件事：真的做了才說做好了（照正式版看回傳值）；寫不進去就說清楚。 */
+async function perform(id, name, action, done = null, undo = null) {
+  if (working.has(id)) return
+  working.add(id)
+  try {
+    if (await action() && done) showToast(done, undo)
+  } catch (error) {
+    console.error(`MindFlow：${name}沒有成功`, error)
+    showToast(failureText(name, error))
+  } finally {
+    working.delete(id)
+    render()
+  }
+}
+
+const trashOne = meta => perform(meta.id, '移到回收筒', () => documentActions.trash(meta.id), `「${meta.title}」已移到回收筒。`,
+  () => void perform(meta.id, '復原', () => documentActions.restore(meta.id), '文件已還原。'))
+
+/** 一次做好幾份：逐份寫，某一份寫不進去就停，說清楚做了幾份。 */
+async function performMany(ids, name, action, done, undo = null) {
+  const result = await runBatch(ids, action, { busy: working })
+  render()
+  showToast(batchText(name, result, done), undo && result.finished.length ? () => undo(result.finished) : null)
+}
+
+const deleteForever = id => perform(id, '永久刪除', () => documentActions.deleteForever(id), '文件已永久刪除。')
 
 function render() {
   updateNavigationCounts()
   updateActiveNavigation()
+  document.body.classList.toggle('is-searching', Boolean(state.query))
+  if (state.query !== state.renderedQuery) state.activeResult = 0
+  state.renderedQuery = state.query
+  header.update()
   if (state.query) {
     renderSearchResults()
     return
@@ -168,11 +270,14 @@ function renderDocumentView() {
 
   const documents = state.view === 'trash'
     ? listTrashedDocuments()
-    : listDocuments({ favoritesOnly: state.view === 'favorites' })
+    : sortDocuments(listDocuments({ favoritesOnly: state.view === 'favorites' }))
   const visibleDocuments = state.view === 'recent' ? documents.slice(0, 12) : documents
   const cards = visibleDocuments.map(meta => createDocumentCard(meta, state.view === 'trash'))
-  if (state.view === 'documents' || state.view === 'recent') cards.unshift(createNewDocumentCard())
-  elements.documentGrid.className = 'document-grid'
+  if (state.selecting) {
+    state.selected = new Set(visibleDocuments.map(meta => meta.id).filter(id => state.selected.has(id)))
+    cards.forEach(makeSelectable)
+  } else if (state.view === 'documents' || state.view === 'recent') cards.unshift(createNewDocumentCard())
+  elements.documentGrid.className = state.selecting ? 'document-grid is-selecting' : 'document-grid'
   elements.documentGrid.replaceChildren(...cards)
   elements.count.textContent = `${visibleDocuments.length} 份文件`
 
@@ -193,6 +298,7 @@ function renderSearchResults() {
   elements.documentGrid.className = 'search-results'
   elements.documentGrid.replaceChildren(...results.map(createSearchResult))
   elements.documentGrid.hidden = results.length === 0
+  markActiveResult(state.activeResult)
   elements.emptyState.hidden = results.length !== 0
   if (results.length === 0) {
     elements.emptyTitle.textContent = '找不到符合內容'
@@ -276,9 +382,23 @@ function createDocumentCard(meta, inTrash = false) {
     titleRow.append(spacer)
   } else {
     titleRow.append(createCardMenu(meta, card, title))
+    openCardOnClick(card, meta.id)
+    card.addEventListener('keydown', event => {
+      if (state.selecting || event.repeat || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return
+      if (event.target.closest('input') || !['Delete', 'F2'].includes(event.key)) return
+      event.preventDefault()
+      closeCardMenus()
+      if (event.key === 'F2') return beginInlineRename(meta, card, title, card.querySelector('.card-menu'))
+      const index = [...elements.documentGrid.querySelectorAll('.document-title-button')].indexOf(card.querySelector('.document-title-button'))
+      void trashOne(meta).then(() => {
+        const rest = elements.documentGrid.querySelectorAll('.document-title-button')
+        ;(rest[Math.min(index, rest.length - 1)] || elements.documentGrid.querySelector('.new-document-card'))?.focus()
+      })
+    })
     card.addEventListener('contextmenu', event => {
       if (event.target.closest('button, input, summary')) return
       event.preventDefault()
+      if (state.selecting) return
       closeCardMenus()
       card.querySelector('.card-menu').open = true
     })
@@ -296,6 +416,19 @@ function createDocumentCard(meta, inTrash = false) {
   return card
 }
 
+// 整張卡片可點開；卡片上的按鈕、選單、改名欄照原本的。開著選單時點卡片只是關選單。
+function openCardOnClick(card, documentId) {
+  let menuWasOpen = false
+  card.addEventListener('pointerdown', () => { menuWasOpen = Boolean(document.querySelector('.card-menu[open]')) }, true)
+  card.addEventListener('click', event => {
+    const skip = menuWasOpen || event.defaultPrevented
+      || event.target.closest('button, a, input, summary, .card-menu, form')
+      || String(window.getSelection?.() || '')
+    menuWasOpen = false
+    if (!skip) openDocument(documentId)
+  })
+}
+
 function createFavoriteButton(meta) {
   const button = document.createElement('button')
   button.type = 'button'
@@ -304,9 +437,8 @@ function createFavoriteButton(meta) {
   button.setAttribute('aria-label', meta.favorite ? `取消收藏「${meta.title}」` : `收藏「${meta.title}」`)
   button.append(createIcon('star'))
   button.addEventListener('click', () => {
-    const favorite = toggleFavorite(meta.id)
-    showToast(favorite ? '已加入收藏。' : '已從收藏移除。')
-    render()
+    const favorite = !meta.favorite
+    void perform(meta.id, favorite ? '加入收藏' : '取消收藏', () => documentActions.favorite(meta.id, favorite), favorite ? '已加入收藏。' : '已從收藏移除。')
   })
   return button
 }
@@ -322,19 +454,9 @@ function createCardMenu(meta, card, titleContainer) {
   popover.append(
     menuButton('開啟', () => openDocument(meta.id)),
     menuButton('重新命名', () => beginInlineRename(meta, card, titleContainer, details)),
-    menuButton('建立副本', () => {
-      const copy = duplicateDocument(meta.id)
-      if (copy) showToast('已建立文件副本。')
-      render()
-    }),
-    menuButton(meta.favorite ? '取消收藏' : '加入收藏', () => {
-      toggleFavorite(meta.id)
-      render()
-    }),
-    menuButton('移到回收筒', () => {
-      if (deleteDocument(meta.id)) showToast('文件已移到回收筒。')
-      render()
-    }, 'danger-menu-item')
+    menuButton('建立副本', () => perform(meta.id, '建立副本', () => documentActions.duplicate(meta.id), '已建立文件副本。')),
+    menuButton(meta.favorite ? '取消收藏' : '加入收藏', () => perform(meta.id, meta.favorite ? '取消收藏' : '加入收藏', () => documentActions.favorite(meta.id, !meta.favorite))),
+    menuButton('移到回收筒', () => trashOne(meta), 'danger-menu-item')
   )
   details.append(summary, popover)
   return details
@@ -346,10 +468,7 @@ function createTrashActions(meta) {
   const restore = document.createElement('button')
   restore.type = 'button'
   restore.textContent = '還原'
-  restore.addEventListener('click', () => {
-    if (restoreDocument(meta.id)) showToast('文件已還原。')
-    render()
-  })
+  restore.addEventListener('click', () => perform(meta.id, '還原', () => documentActions.restore(meta.id), '文件已還原。'))
   const remove = document.createElement('button')
   remove.type = 'button'
   remove.className = 'permanent-delete'
@@ -362,8 +481,11 @@ function createTrashActions(meta) {
 function createTemplateCard(template) {
   const card = document.createElement('article')
   card.className = 'template-card'
-  const preview = document.createElement('div')
+  const preview = document.createElement('button')
+  preview.type = 'button'
   preview.className = 'template-card__preview'
+  preview.setAttribute('aria-label', `放大預覽「${template.title}」`)
+  preview.addEventListener('click', () => openTemplatePreview(template))
   let thumbnail = previewCache.get(template.id)
   if (!thumbnail) {
     thumbnail = createDocumentThumbnail(createDocumentFromTemplate(template.id))
@@ -387,9 +509,7 @@ function createTemplateCard(template) {
   use.className = 'template-use-button'
   use.textContent = '使用此範本'
   use.addEventListener('click', () => {
-    const source = createDocumentFromTemplate(template.id)
-    const doc = createDocument(source)
-    openDocument(doc.id)
+    createAndOpen(createDocumentFromTemplate(template.id))
   })
   body.append(category, title, description, use)
   card.append(preview, body)
@@ -460,18 +580,21 @@ function beginInlineRename(meta, card, titleContainer, details) {
   input.focus()
   input.select()
   let settled = false
-  const finish = commit => {
+  // byKey：用鍵盤改完，焦點回到這張卡；點別的地方結束就不搶焦點
+  const finish = async (commit, byKey = false) => {
     if (settled) return
     settled = true
     const nextTitle = input.value.trim()
-    if (commit && nextTitle && nextTitle !== meta.title) renameDocument(meta.id, nextTitle)
-    render()
+    if (commit && nextTitle && nextTitle !== meta.title) await perform(meta.id, '改名', () => documentActions.rename(meta.id, nextTitle))
+    else render()
+    if (byKey) elements.documentGrid.querySelector(`[data-document-id="${CSS.escape(meta.id)}"] .document-title-button`)?.focus()
   }
   input.addEventListener('keydown', event => {
-    if (event.key === 'Enter') finish(true)
-    if (event.key === 'Escape') finish(false)
+    if (event.key !== 'Enter' && event.key !== 'Escape') return
+    event.preventDefault()
+    void finish(event.key === 'Enter', true)
   })
-  input.addEventListener('blur', () => finish(true))
+  input.addEventListener('blur', () => void finish(true))
   card.scrollIntoView({ block: 'nearest' })
   void previous
 }
@@ -480,11 +603,12 @@ function confirmPermanentDelete(meta) {
   state.pendingDeleteId = meta.id
   elements.confirmMessage.textContent = `「${meta.title}」與其中所有節點將永久刪除，此操作無法復原。`
   if (typeof elements.confirmDialog.showModal === 'function') {
+    // 保險：上一次按的「永久刪除」先清掉，這次按 Esc 關掉才不會被當成確定（目前的 Chromium 自己會清）
+    elements.confirmDialog.returnValue = ''
     elements.confirmDialog.showModal()
   } else if (window.confirm(elements.confirmMessage.textContent)) {
-    permanentlyDeleteDocument(meta.id)
     state.pendingDeleteId = null
-    render()
+    void deleteForever(meta.id)
   }
 }
 
@@ -496,10 +620,32 @@ function clearSearch() {
   render()
 }
 
-function createBlankDocument() {
-  const doc = createDocument()
-  openDocument(doc.id)
+/**
+ * 建立新文件。有寫不進去的地方會丟例外，但內容和清單可能都已經寫好了（例如只差版本紀錄）：那就是有建立。
+ * 清單沒寫成的話把剛放進去的內容拿掉，說「沒有建立」才是真的。
+ */
+function createStored(source) {
+  try {
+    return createDocument(source)
+  } catch (error) {
+    if (getDocumentMeta(source.id)) return source
+    localStorage.removeItem(`${DOC_KEY_PREFIX}${source.id}`)
+    throw error
+  }
 }
+
+/** 建好才打開；這台裝置寫不進去就留在首頁說清楚。 */
+function createAndOpen(source = createDefaultDoc()) {
+  try {
+    openDocument(createStored(source).id)
+  } catch (error) {
+    console.error('MindFlow：新的心智圖沒有建立', error)
+    showToast(error?.name === 'QuotaExceededError' ? '這台裝置的空間滿了，新的心智圖沒有建立。' : '這台裝置現在寫不進去，新的心智圖沒有建立。')
+    render()
+  }
+}
+
+function createBlankDocument() { createAndOpen() }
 
 function initializeImportEntry() {
   const createButton = document.querySelector('#create-document')
@@ -513,45 +659,88 @@ function initializeImportEntry() {
 
   const input = document.createElement('input')
   input.type = 'file'
-  input.accept = '.mindflow,.json,.txt,.md,application/json,text/plain,text/markdown'
+  input.accept = ['.mindflow', '.json', '.txt', '.md', ...Object.keys(READERS), 'application/json', 'text/plain', 'text/markdown'].join(',')
   input.hidden = true
   input.setAttribute('aria-hidden', 'true')
   button.addEventListener('click', () => input.click())
-  input.addEventListener('change', async () => {
-    const file = input.files?.[0]
-    input.value = ''
-    if (!file) return
+  const importFile = async file => {
     try {
-      const source = await file.text()
-      const imported = parseDashboardImport(file.name, source)
+      const imported = await readDashboardImport(file)
       const now = new Date().toISOString()
       // 匯入永遠建立新文件，避免相同 doc id 無提示覆蓋現有內容。
       imported.id = createId('doc')
       imported.createdAt = now
       imported.updatedAt = now
-      const doc = createDocument(imported)
-      openDocument(doc.id)
+      const { dropped = [], notice, own } = imported
+      delete imported.dropped
+      delete imported.notice
+      delete imported.own
+      const doc = createStored(imported)
+      // 認不出是自己匯出的檔，一律當成別家的
+      // 說明存不進去就跟著網址走
+      let carried = null
+      if (!own) {
+        if (!saveImportReport(doc.id, { dropped, notice })) carried = { imported: String(dropped.length), ...(notice?.includes(GUESS_NOTICE) ? { guessed: '1' } : {}) }
+        try {
+          localStorage.setItem(spreadFlagKey(doc.id), '1')
+        } catch {
+          // 空間滿了就不推開，匯入本身照樣成功
+        }
+      }
+      openDocument(doc.id, '', carried)
     } catch (error) {
       console.error('MindFlow 匯入失敗', error)
-      showToast('匯入失敗，請確認檔案格式與內容。')
+      showToast(importFailureMessage(file.name, error))
     }
+  }
+  input.addEventListener('change', () => {
+    const file = input.files?.[0]
+    input.value = ''
+    if (file) void importFile(file)
+  })
+  // 拖檔進首頁＝匯入；一律擋掉預設行為，免得瀏覽器直接把檔案打開
+  const carriesFiles = event => Array.from(event.dataTransfer?.types || []).includes('Files')
+  window.addEventListener('dragover', event => { if (carriesFiles(event)) event.preventDefault() })
+  window.addEventListener('drop', event => {
+    if (!carriesFiles(event)) return
+    event.preventDefault()
+    const file = event.dataTransfer.files[0]
+    if (file) void importFile(file)
   })
 
   createButton.insertAdjacentElement('afterend', button)
   document.body.append(input)
 }
 
+async function readDashboardImport(file) {
+  if (file.size > LIMITS.fileBytes) throw new ImportError(`檔案超過 ${LIMITS.fileBytes / 1048576} MB，太大了`)
+  const extension = file.name.slice(file.name.lastIndexOf('.')).toLowerCase()
+  checkTextSize(extension, file.size)
+  if (extension === '.txt' || extension === '.md') return importTextFile(extension, new Uint8Array(await file.arrayBuffer()), file.name)
+  if (!Object.hasOwn(READERS, extension)) return parseDashboardImport(file.name, await file.text())
+  return importForeignFile(extension, new Uint8Array(await file.arrayBuffer()), file.name)
+}
+
+function importFailureMessage(name, error) {
+  const reason = error?.name === 'QuotaExceededError' ? '儲存空間不夠放這個檔（通常是圖片太多或太大）'
+    : error instanceof SyntaxError ? '檔案壞掉了：內容不是完整的資料'
+      : error instanceof ImportError || error instanceof TypeError ? error.message
+        : `讀檔時出錯（${error?.message || error}）`
+  return `「${name}」沒有匯入：${reason}`
+}
+
 export function parseDashboardImport(filename, source) {
   const name = String(filename || '').trim()
   const extension = name.includes('.') ? name.slice(name.lastIndexOf('.')).toLowerCase() : ''
-  if (extension === '.mindflow' || extension === '.json') return importDocumentJson(source)
+  if (extension === '.mindflow' || extension === '.json') return importNativeFile(extension, source)
   if (extension === '.txt') return importDocumentTxt(source)
   if (extension === '.md') return importDocumentMarkdown(source)
-  throw new TypeError('只支援 .mindflow、.json、.txt、.md')
+  throw new TypeError('只支援 .mindflow、.json、.txt、.md、.xmind、.mm、.opml、.docx')
 }
 
-function openDocument(id, nodeId = '') {
-  const params = new URLSearchParams({ id })
+function openDocument(id, nodeId = '', extra = null) {
+  savePlace()
+  const params = new URLSearchParams({ id, ...extra })
   if (nodeId) params.set('focus', nodeId)
   window.location.href = `editor.html?${params}`
 }
@@ -635,11 +824,198 @@ function closeCardMenus() {
   document.querySelectorAll('.card-menu[open]').forEach(menu => { menu.open = false })
 }
 
-function showToast(message) {
+function showToast(message, undo = null) {
   window.clearTimeout(state.toastTimer)
   elements.toast.textContent = message
+  if (undo) {
+    const button = menuButton('復原', () => {
+      elements.toast.hidden = true
+      undo()
+    })
+    elements.toast.append(button)
+  }
   elements.toast.hidden = false
-  state.toastTimer = window.setTimeout(() => { elements.toast.hidden = true }, 3200)
+  state.toastTimer = window.setTimeout(() => { elements.toast.hidden = true }, undo ? 8000 : 3200)
+}
+
+function markActiveResult(index) {
+  const results = [...elements.documentGrid.querySelectorAll('.search-result')]
+  state.activeResult = Math.max(0, Math.min(results.length - 1, index))
+  results.forEach((result, at) => result.classList.toggle('is-active', at === state.activeResult))
+  if (index) results[state.activeResult]?.scrollIntoView({ block: 'nearest' })
+}
+
+function savePlace() {
+  if (state.forgetPlace) return
+  try {
+    sessionStorage.setItem(PLACE_KEY, JSON.stringify({ view: state.view, categoryId: state.categoryId, query: state.query, scroll: window.scrollY }))
+  } catch { /* 記不了：回來就是最近編輯 */ }
+}
+
+function readPlace() {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(PLACE_KEY))
+    if (!saved || !Object.hasOwn(viewCopy, saved.view)) return null
+    state.view = saved.view
+    state.categoryId = String(saved.categoryId || 'all')
+    state.query = String(saved.query || '')
+    elements.search.value = state.query
+    elements.clearSearch.hidden = !state.query
+    return saved
+  } catch {
+    return null
+  }
+}
+
+// 樣式表還沒載完時頁面高度不對，等載完再捲
+function restoreScroll(saved) {
+  if (!saved?.scroll) return
+  const apply = () => window.requestAnimationFrame(() => window.scrollTo({ top: saved.scroll, behavior: 'instant' }))
+  if (document.readyState === 'complete') apply()
+  else window.addEventListener('load', apply, { once: true })
+}
+
+function readSort() {
+  try {
+    const saved = localStorage.getItem(SORT_KEY)
+    return SORTS.some(([value]) => value === saved) ? saved : 'newest'
+  } catch {
+    return 'newest'
+  }
+}
+
+/** 進來的清單已經是最近更新在前。 */
+function sortDocuments(documents) {
+  const sort = state.view === 'recent' ? 'newest' : readSort()
+  if (sort === 'oldest') return documents.reverse()
+  if (sort === 'name') return documents.sort((a, b) => byName.compare(a.title, b.title))
+  if (sort === 'name-desc') return documents.sort((a, b) => byName.compare(b.title, a.title))
+  return documents
+}
+
+// 清單上方：排序、選取多份
+function initializeListTools() {
+  const sort = document.createElement('select')
+  sort.id = 'document-sort'
+  sort.setAttribute('aria-label', '排序')
+  for (const [value, label] of SORTS) sort.add(new Option(label, value))
+  sort.value = readSort()
+  sort.addEventListener('change', () => {
+    try { localStorage.setItem(SORT_KEY, sort.value) } catch { /* 存不了就維持原本的順序 */ }
+    render()
+  })
+  const select = menuButton('選取', () => {
+    state.selecting = true
+    state.selected.clear()
+    render()
+  })
+  select.id = 'select-documents'
+  const tools = document.createElement('div')
+  tools.className = 'list-tools'
+  tools.append(sort, select)
+  elements.count.before(tools)
+  tools.append(elements.count)
+
+  const bar = document.createElement('div')
+  bar.id = 'selection-bar'
+  bar.setAttribute('role', 'toolbar')
+  bar.setAttribute('aria-label', '選取的文件')
+  const count = document.createElement('span')
+  count.setAttribute('aria-live', 'polite')
+  const all = menuButton('全選', () => {
+    state.selected = new Set([...elements.documentGrid.querySelectorAll('.document-card')].map(card => card.dataset.documentId))
+    render()
+  })
+  const act = menuButton('', () => {
+    const ids = [...state.selected]
+    const trash = state.view === 'trash'
+    state.selecting = false
+    if (trash) void performMany(ids, '還原', documentActions.restore, n => `已還原 ${n} 份文件。`)
+    else void performMany(ids, '移到回收筒', documentActions.trash, n => `已把 ${n} 份文件移到回收筒。`,
+      done => void performMany(done, '還原', documentActions.restore, n => `已還原 ${n} 份文件。`))
+  }, 'selection-bar__act')
+  bar.append(count, all, act, menuButton('取消', stopSelecting))
+  elements.documentsView.before(bar)
+
+  const update = () => {
+    const listing = !state.query && state.view !== 'templates'
+    sort.hidden = !listing || (state.view !== 'documents' && state.view !== 'favorites') || state.selecting
+    const total = state.view === 'trash' ? listTrashedDocuments().length : listDocuments({ favoritesOnly: state.view === 'favorites' }).length
+    select.hidden = !listing || state.selecting || total === 0
+    bar.hidden = !listing || !state.selecting
+    count.textContent = `已選 ${state.selected.size} 份`
+    act.textContent = state.view === 'trash' ? '還原' : '移到回收筒'
+    act.disabled = state.selected.size === 0
+  }
+  return { update }
+}
+
+function stopSelecting() {
+  state.selecting = false
+  state.selected.clear()
+  render()
+}
+
+function makeSelectable(card) {
+  const box = document.createElement('input')
+  box.type = 'checkbox'
+  box.className = 'select-box'
+  box.checked = state.selected.has(card.dataset.documentId)
+  box.setAttribute('aria-label', `選取「${card.querySelector('.document-card__title').textContent}」`)
+  card.classList.toggle('is-selected', box.checked)
+  card.append(box)
+}
+
+// 選取中：點卡片任何地方都是勾選，不開文件
+function toggleFromClick(event) {
+  const card = state.selecting && event.target.closest('.document-card')
+  if (!card) return
+  event.stopPropagation()
+  const box = card.querySelector('.select-box')
+  if (event.target !== box) {
+    event.preventDefault()
+    box.checked = !box.checked
+  }
+  if (box.checked) state.selected.add(card.dataset.documentId)
+  else state.selected.delete(card.dataset.documentId)
+  card.classList.toggle('is-selected', box.checked)
+  header.update()
+}
+
+let templatePreview = null
+function openTemplatePreview(template) {
+  if (!templatePreview) {
+    const dialog = document.createElement('dialog')
+    dialog.className = 'template-preview'
+    dialog.setAttribute('aria-labelledby', 'template-preview-title')
+    const title = document.createElement('h2')
+    title.id = 'template-preview-title'
+    const stage = document.createElement('div')
+    stage.className = 'template-preview__stage'
+    const image = document.createElement('img')
+    stage.append(image)
+    image.addEventListener('click', () => stage.classList.toggle('is-actual'))
+    const use = menuButton('使用此範本', () => {
+      dialog.close()
+      createAndOpen(createDocumentFromTemplate(templatePreview.id))
+    }, 'primary-button')
+    const actions = document.createElement('div')
+    actions.className = 'template-preview__actions'
+    actions.append(menuButton('關閉', () => dialog.close(), 'secondary-button'), use)
+    dialog.append(title, stage, actions)
+    // 點框外面也關掉
+    dialog.addEventListener('click', event => { if (event.target === dialog) dialog.close() })
+    document.body.append(dialog)
+    templatePreview = { dialog, title, stage, image, id: null }
+  }
+  const { dialog, title, stage, image } = templatePreview
+  templatePreview.id = template.id
+  title.textContent = template.title
+  image.alt = `${template.title}範本的放大預覽`
+  const svg = documentToSvg(createDocumentFromTemplate(template.id), { includeCollapsedChildren: true, margin: 40 })
+  image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  stage.classList.remove('is-actual')
+  dialog.showModal()
 }
 
 function ensurePhaseCStyles() {
