@@ -653,8 +653,11 @@ function settleInputs() {
 /** 給版本還原、看大圖：先收下、存好，回報有沒有存成功。 */
 async function flushLocal() {
   saveNow(true)
-  return { ok: !saveBlocked && !dirty }
+  return { ok: isStored() }
 }
+
+// 按 Esc 取消之後要把原文蓋回去：蓋不回去（空間滿）時 dirty 是 false，儲存區裡卻還是取消掉的那一份。
+const isStored = () => !saveBlocked && !dirty && !liveSnapshotPersisted
 
 function saveNow(force = false) {
   // 關窗／強制存檔才 commit（結束編輯無妨）；週期性存檔改用快照，
@@ -855,8 +858,8 @@ window.__mindflowFlushLocal = flushLocal
 initializeMobileApp({
   page: 'editor',
   saveNow: () => saveNow(true),
-  // 存檔被衝突擋住或寫入失敗時 dirty 仍為 true：不能離開，否則記憶體裡的修改會遺失。
-  canLeave: () => !saveBlocked && !dirty,
+  // 存檔被衝突擋住或寫入失敗：不能離開，否則記憶體裡的修改會遺失。
+  canLeave: isStored,
   getSyncApi: getMobileSyncApi,
   onBack() {
     if (closeTopPanel()) return true

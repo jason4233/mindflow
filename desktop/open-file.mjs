@@ -11,8 +11,10 @@ const STORE_TIMEOUT_MS = 5_000
 const LOAD_TIMEOUT_MS = 15_000
 // 頁面載完之後程式還要跑起來，匯入的功能才會掛上去
 const READY_TIMEOUT_MS = 10_000
-// 編輯器才有這個入口；首頁沒有東西要存。中途出錯當成沒存好。
-const FLUSH_SCRIPT = 'window.__mindflowFlushLocal ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } }) : null'
+// 編輯器才有這個入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
+const FLUSH_SCRIPT = `window.__mindflowFlushLocal
+  ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } })
+  : { ok: !document.querySelector('.mind-node') }`
 
 /** argv 第一個是執行檔本身；開關（-- 開頭）和其他東西一律不理。 */
 export function mindflowFileFromArgv(argv, cwd = process.cwd()) {
@@ -39,13 +41,14 @@ export async function readMindflowFile(path, { maxBytes = MAX_OPEN_BYTES } = {})
   }
 }
 
-/** 換頁之前：請頁面收下打到一半的字、存好。整頁沒有回應或存不進去都算沒存好；頁面已經當掉就沒有東西可以等。 */
+/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好；頁面已經當掉就沒有東西可以等。 */
 async function pageStored(window, timeoutMs) {
+  if (window.webContents.isCrashed?.()) return true
   let timer
   const timeout = new Promise(done => { timer = setTimeout(() => done(false), timeoutMs) })
   const flush = window.webContents.executeJavaScript(FLUSH_SCRIPT, true).then(
-    result => !result || result.ok === true,
-    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return true }
+    result => result?.ok === true,
+    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return false }
   )
   return Promise.race([flush, timeout]).finally(() => clearTimeout(timer))
 }

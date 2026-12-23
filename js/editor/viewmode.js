@@ -11,7 +11,7 @@ import {
 import { findNode, structuredCloneSafe, walkNodes } from './model.js'
 import { rememberPreference } from './preference.js'
 import { getNewMapLayout, setNewMapLayout } from './new-map.mjs'
-import { gammaLayoutOverride, gammaLayoutRecord, logStamp, logStructures, structuresAt } from './gamma-state.js'
+import { gammaLayoutOverride, gammaLayoutRecord } from './gamma-state.js'
 import { initializeMinimap } from './minimap.js'
 import { initializeOutline } from './outline.js'
 import { registerOverlay } from './render.js'
@@ -46,7 +46,6 @@ function registerGammaActions(ctx, viewMode, minimap) {
   registerAction('tidyLayout', () => tidyLayout(ctx))
   registerAction('persistStructures', () => saveGammaState(ctx.doc, ctx.notify))
   registerAction('fillStructures', root => fillStructures(ctx.doc.id, root))
-  registerAction('versionStructures', time => structuresAt(readState(ctx.doc.id).log, time))
   registerAction('setStructure', structure => setStructure(ctx, structure))
   registerAction('toggleOutline', () => viewMode.toggleOutline())
   registerAction('setViewMode', mode => viewMode.show(mode))
@@ -323,10 +322,6 @@ function restoreGammaState(doc) {
   const layout = gammaLayoutOverride(state, doc.layout)
   if (layout) doc.layout = layout
   fillStructures(doc.id, doc.root, state)
-  // 開始記的起點：這之後存的版本才知道當時是哪一套。只加 log，不動其他欄位
-  if (!state.log) {
-    try { localStorage.setItem(`${GAMMA_STATE_PREFIX}${doc.id}`, JSON.stringify({ ...state, log: logStructures([], storedStructures(state), new Date().toISOString()) })) } catch { /* 寫不進去：舊版本照現在的排法 */ }
-  }
 }
 
 /** 局部佈局只記在本機：把記得的填進這棵樹。 */
@@ -354,8 +349,7 @@ function saveGammaState(doc, notify = () => {}) {
       if (isLayoutName(node.style?.structure)) structures[node.id] = normalizeLayoutName(node.style.structure)
       else delete structures[node.id]
     })
-    const log = logStructures(parseState(before).log, structures, logStamp())
-    const next = JSON.stringify({ ...gammaLayoutRecord(doc.layout), structures, log })
+    const next = JSON.stringify({ ...gammaLayoutRecord(doc.layout), structures })
     if (next === before) return
     try {
       localStorage.setItem(key, next)
@@ -372,7 +366,7 @@ function parseState(text) {
   try { return JSON.parse(text) || {} } catch { return {} }
 }
 
-// 寫不進去的那一份留在記憶體：版本回查要拿到畫面上那一套，不是磁碟上舊的
+// 寫不進去的那一份留在記憶體：之後要讀的是畫面上那一套，不是磁碟上舊的
 const unsaved = new Map()
 
 function readState(id) {

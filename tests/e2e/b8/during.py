@@ -393,14 +393,15 @@ def paste_undo(p, label):
 
 
 def write_failure(p, label):
-    """15：排法寫不進去時，版本拿到的是畫面上那一套，不是磁碟上舊的"""
+    """15：排法寫不進去時，還原版本補回去的是畫面上那一套，不是磁碟上舊的"""
     p.page.locator(p.q('a')).click()
     p.act('setStructure', 'org')
     p.page.evaluate("() => { const set = Storage.prototype.setItem; Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('mindflow.gamma.')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v) } }")
     p.act('setStructure', 'mindmap-right')
     p.wait()
-    got = p.page.evaluate("async () => (await import('/js/editor/actions.js')).runAction('versionStructures', new Date(Date.now() + 5).toISOString())")
-    check(f'{label}_current_structure', (got or {}).get('a') == 'mindmap-right', got)
+    got = p.page.evaluate("""async () => { const root = { id: 'root', children: [{ id: 'a', children: [] }] }
+      ;(await import('/js/editor/actions.js')).runAction('fillStructures', root); return root.children[0].style?.structure }""")
+    check(f'{label}_current_structure', got == 'mindmap-right', got)
 
 
 def padding_press(p, label):
@@ -505,6 +506,64 @@ def zero_width_space(p, label):
         check(f'{label}_{name}', p.saved('w') == 'a\u200bb', repr(p.saved('w')))
 
 
+FILL = """left => { // 把儲存空間塞到只剩 left 個字
+  localStorage.removeItem('mindflow.zz.fill'); let size = 6e6, text = ''
+  for (; size >= 1; size = Math.floor(size / 2)) { try { localStorage.setItem('mindflow.zz.fill', text + 'x'.repeat(size)); text += 'x'.repeat(size) } catch {} }
+  localStorage.setItem('mindflow.zz.fill', text.slice(left)) }"""
+
+
+def only_zero_width(p, label):
+    """丙版外審 5：全選後只留一個看不見的字元，不能當成空的"""
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    # 電腦上的貼上是瀏覽器自己做的，假的貼上事件不會有字
+    if p.kind == 'pc':
+        p.page.keyboard.insert_text('\u200b')
+    else:
+        p.page.evaluate(PASTE, '\u200b')
+    p.wait(1200)
+    check(f'{label}_live', p.saved('b') == '\u200b', repr(p.saved('b')))
+    p.page.keyboard.press('Enter')
+    p.wait(900)
+    check(f'{label}_kept', p.saved('b') == '\u200b', repr(p.saved('b')))
+
+
+def nearly_full(p, label):
+    """丙版外審 1：空間快滿時開圖不能多寫東西，擠掉接著打的字或歷史版本"""
+    p.page.goto(URL + '/index.html')
+    p.page.evaluate("localStorage.removeItem('mindflow.gamma.doc')")  # 還沒用這版開過的圖
+    p.page.evaluate(FILL, 900)
+    used = "Object.entries(localStorage).reduce((n, [k, v]) => n + k.length + v.length, 0)"
+    before = p.page.evaluate(used)
+    p.page.goto(URL + '/editor.html?id=doc')
+    p.page.wait_for_selector(p.q('b'))
+    p.wait(1200)
+    check(f'{label}_open_writes_nothing', p.page.evaluate(used) == before, (before, p.page.evaluate(used)))
+
+
+def esc_when_full(p, label):
+    """丙版外審 3：刪短、快照存了、空間滿了才按 Esc——原文蓋不回去，不能說存好了讓別人換頁"""
+    long = '原文' * 1500
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.insert_text(long)
+    p.page.keyboard.press('Enter')
+    p.wait(1200)
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.insert_text('短')
+    p.wait(1500)
+    check(f'{label}_snapshot_stored', p.saved('b') == '短', repr(p.saved('b'))[:40])
+    p.page.evaluate(FILL, 300)
+    p.page.keyboard.press('Escape')
+    p.wait(300)
+    got = p.page.evaluate("async () => window.__mindflowFlushLocal()")
+    check(f'{label}_not_reported_as_stored', got == {'ok': False}, got)
+    p.page.evaluate("localStorage.removeItem('mindflow.zz.fill')")
+    got = p.page.evaluate("async () => window.__mindflowFlushLocal()")
+    check(f'{label}_stored_after_room', got == {'ok': True} and p.saved('b') == long, (got, repr(p.saved('b'))[:40]))
+
+
 def padding_drag(p, label):
     """r2-4：打字中的節點從內距按下滑到別的節點，不能搬節點"""
     shape = "async () => { const s = await import('/js/store.js'); const walk = n => [n.id, n.children.map(walk)]; return JSON.stringify(walk(s.loadDocument('doc').root)) }"
@@ -524,7 +583,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 

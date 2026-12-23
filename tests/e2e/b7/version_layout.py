@@ -1,4 +1,4 @@
-"""B7-2：版本紀錄要連分支單獨設過的排法一起記；舊版本紀錄沒有這項資料的照現在的樣子。headless、假資料。
+"""B7-2：自己取名的版本連分支單獨設過的排法一起記；自動版本沒有這項資料，照現在的樣子。開圖不能多寫東西。headless、假資料。
 
 用法：python tools/guard.py --browsers 1 --timeout 600 -- python <樹>/tests/e2e/b7/version_layout.py
 自己開 tools/serve.mjs（埠 20201，可用 B7_PORT 換）、自己關。
@@ -94,10 +94,13 @@ def main():
                 page.click('[data-version-confirm]')
                 page.wait_for_timeout(900)
 
+            # 小地圖開關第一次會記下來，線上版也這樣
+            stored = "JSON.stringify(Object.entries(localStorage).filter(([key]) => key !== 'mindflow.minimap.open').sort())"
+            before = page.evaluate(stored)
             open_doc()
             check('start_is_vertical', shape() == '上下')
-            auto_before = auto_version()            # 還沒單獨設過排法
-            open_doc()
+            page.wait_for_timeout(1500)
+            check('opening_writes_nothing', page.evaluate(stored) == before)
             branch('org')
             check('branch_set_to_org', shape() == '左右')
             auto_org = auto_version()
@@ -109,12 +112,12 @@ def main():
             check('named_version_brings_branch_layout_back', shape() == '左右', shape())
             page.evaluate(ACT, ['undo'])
             check('one_undo_returns_current_layout', shape() == '上下', shape())
-            restore_id(auto_org)
-            check('auto_version_brings_branch_layout_back', shape() == '左右', shape())
+            restore('組織圖時')
             open_doc()
             check('restored_layout_survives_reload', shape() == '左右', shape())
-            restore_id(auto_before)
-            check('version_from_before_setting_goes_back_to_inherit', shape() == '上下', shape())
+            branch('mindmap-right')
+            restore_id(auto_org)
+            check('auto_version_keeps_current_layout', shape() == '上下', shape())
             branch('org')
             restore_id('snapshot_old')
             node = page.locator('.mind-node[data-node-id="a2"]').count()

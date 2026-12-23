@@ -491,6 +491,37 @@ CASES['同步換進來-剛按 Esc'] = (synced(lambda page: (typed_and_saved(page
 CASES['同步刪掉這份-打字中'] = (synced(typed, gone=True), False, {})
 
 
+
+# ── 空間快滿：開舊圖不能多寫東西去搶正文和歷史版本的位置 ──
+
+FILL = """left => { let size = 4194304; let text = ''
+  while (size >= 1) { try { localStorage.setItem('filler', text + 'x'.repeat(size)); text += 'x'.repeat(size) } catch { /* 放不下就試小一點 */ } size = Math.floor(size / 2) }
+  localStorage.setItem('filler', text.slice(0, text.length - left)) }"""
+HISTORY = """id => { const list = JSON.parse(localStorage.getItem(`mindflow.history.${id}`) || '[]'); return (Array.isArray(list) ? list : list.snapshots || []).length }"""
+
+
+def nearly_full(left, letters):
+    def steps(browser):
+        page = browser.page('/index.html')
+        page.evaluate(FILL, left)
+        page.close()
+        page = browser.editor()
+        page.wait_for_timeout(500)
+        edit(page)
+        page.keyboard.press('Control+a')
+        page.keyboard.insert_text('字' * letters)
+        page.wait_for_timeout(5500)
+        shown = banner(page)
+        page.goto(f'{lab.URL}/index.html')
+        text = stored(page)['nodes']['a'][0]
+        return {'至少留下幾個字': len(text) if set(text) == {'字'} else 0, '至少幾份歷史版本': page.evaluate(HISTORY, DOC), '有講': shown}
+    return steps
+
+
+for left, letters in ((110, 65), (400, 300), (700, 900), (1300, 2440), (3000, 2440)):
+    CASES[f'空間快滿-剩{left}字打{letters}字'] = (nearly_full(left, letters), False, {})
+
+
 def play(playwright, tree):
     results = {}
     for name, (steps, phone, fields) in CASES.items():
@@ -521,7 +552,10 @@ def worse(old, new):
         if key.startswith('（只看不比）') or key == '做不完':
             continue
         mine = new.get(key)
-        if key == '留下幾個字':
+        if key.startswith('至少'):
+            if mine < value:
+                found.append(f'{key}：{value} → {mine}')
+        elif key == '留下幾個字':
             if mine < value - 2:
                 found.append(f'{key}：{value} → {mine}')
         elif key == '最慢幾毫秒交出去':

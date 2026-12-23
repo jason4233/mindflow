@@ -39,13 +39,14 @@ test('讀檔：太大、找不到、是資料夾都講清楚；上限跟匯入�
   assert.equal(MAX_OPEN_BYTES, LIMITS.fileBytes)
 })
 
-function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0 } = {}) {
+function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0, crashed = false } = {}) {
   const log = []
   const contents = new EventEmitter()
   contents.isDestroyed = () => false
+  contents.isCrashed = () => crashed
   contents.getURL = () => url
   contents.executeJavaScript = async script => {
-    if (script.includes('__mindflowFlushLocal')) { log.push('flush'); return flush }
+    if (script.includes('__mindflowFlushLocal')) { log.push('flush'); if (flush instanceof Error) throw flush; return flush }
     return new Function('window', `return ${script}`)(page)
   }
   // 頁面載完之後過一會兒，匯入的功能才掛上去
@@ -124,6 +125,21 @@ test('目前的圖存不進去就不換；壞檔講出匯入給的原因；讀�
   await missing.opener.request(join(dir, '沒有.mindflow'))
   assert.equal(missing.log.length, 1)
   assert.match(missing.log[0][1], /找不到/u)
+})
+
+test('頁面沒有明確說存好了就不換頁；頁面已經當掉才直接換', async t => {
+  const file = join(await folder(t), '甲.mindflow')
+  await writeFile(file, '{}')
+  for (const flush of [null, {}, { ok: 'yes' }, new Error('Script failed to execute')]) {
+    const app = fakeApp({ flush })
+    app.opener.start()
+    await app.opener.request(file)
+    assert.deepEqual(app.log, ['flush', ['tell', '「甲.mindflow」先沒有打開']], String(flush))
+  }
+  const crashed = fakeApp({ crashed: true })
+  crashed.opener.start()
+  await crashed.opener.request(file)
+  assert.deepEqual(crashed.log, [['load', HOME], ['open', '甲.mindflow']])
 })
 
 test('安裝檔登記 .mindflow 用現有圖示，新模組有打包進去', () => {

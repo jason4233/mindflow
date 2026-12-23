@@ -274,7 +274,7 @@ export class EditController {
     if (!this.session || this.session.finishing) return false
     this.onBeforeCommit?.()
     this.session.finishing = true
-    const { id, textElement, original, originalHtml, placeholder, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
+    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
     // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
     if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
       const { touched } = this.session
@@ -283,7 +283,7 @@ export class EditController {
       if (touched) this.onLiveChange?.()
       return true
     }
-    const next = withoutPlaceholder(normalizeEditableText(readText(textElement)), placeholder)
+    const next = withoutPlaceholder(normalizeEditableText(readText(textElement)), this.session)
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
@@ -471,13 +471,14 @@ export class EditController {
 }
 
 /** 進行中那次編輯畫面上的字。 */
-function readSession({ id, textElement, original, originalHtml, placeholder }) {
+function readSession(session) {
+  const { id, textElement, original, originalHtml } = session
   // 畫面一個字都沒動：回原文，不重新解析（結尾的換行一解析就少一個，存檔會把它寫回去）
   if (originalHtml !== undefined && textElement.innerHTML === originalHtml) {
     const html = typeof document === 'undefined' ? '' : normalizeRichHtml(originalHtml)
     return { id, text: original, richText: hasRichFormatting(html) ? html : null, changed: false }
   }
-  const text = withoutPlaceholder(normalizeEditableText(readText(textElement)), placeholder)
+  const text = withoutPlaceholder(normalizeEditableText(readText(textElement)), session)
   // richText 必須跟著走：render 只要 richText 非空就優先畫它，
   // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
   // 無 DOM 環境（純函數單元測試）只回 plain text。
@@ -512,11 +513,11 @@ function normalizeEditableText(text) {
 }
 
 // 空節點畫面上墊著一個看不見的字元：它還在就只拿掉那一個，自己打的、貼的同一種字元留著
-function withoutPlaceholder(text, placeholder) {
-  if (text === '\u200b') return ''
+function withoutPlaceholder(text, { originalHtml, placeholder }) {
+  if (originalHtml !== '\u200b' || placeholder === null) return text
   if (placeholder === 'first') return text.replace('\u200b', '')
   if (placeholder === 'last') return text.replace(/\u200b(?!.*\u200b)/su, '')
-  return text
+  return text === '\u200b' ? '' : text
 }
 
 function normalizeRichHtml(html) {

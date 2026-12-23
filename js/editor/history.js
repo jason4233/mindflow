@@ -273,7 +273,7 @@ function createHistoryPanel(ctx) {
       ctx.notify?.('這台裝置的儲存空間不夠，沒辦法先替目前的內容留一版，所以沒有還原。請先匯出備份、刪掉不需要的文件，再試一次。')
       return
     }
-    const restored = ctx.manager.execute(createRestoreSnapshotCommand(ctx.doc, snapshot.document, snapshot.structures || runAction('versionStructures', snapshot.createdAt) || null))
+    const restored = ctx.manager.execute(createRestoreSnapshotCommand(ctx.doc, snapshot.document, snapshot.structures || null))
     if (!restored) {
       ctx.notify?.('這個版本和目前的內容一樣，不用還原。')
       return
@@ -393,7 +393,7 @@ function createVersionPreview(ctx, restoreSnapshot) {
       const version = normalizeDoc(structuredCloneSafe(snapshot.document))
       const current = normalizeDoc(structuredCloneSafe(ctx.doc))
       // 分支排法不在 normalizeDoc 保留的欄位裡：兩份都補回去才比得出來，圖也照那個版本畫
-      applyStructures(version.root, snapshot.structures || runAction('versionStructures', snapshot.createdAt) || null)
+      applyStructures(version.root, snapshot.structures || null)
       applyStructures(current.root, structuresOf(ctx.doc.root))
       const diff = diffVersion(version, current)
       const when = formatDateTime(snapshot.createdAt)

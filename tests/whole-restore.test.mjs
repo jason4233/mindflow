@@ -84,6 +84,12 @@ function assertSame(page, entries) {
   assert.deepEqual([...now.favorites].sort(), [...was.favorites].sort(), '收藏')
   for (const [key, value] of Object.entries(entries)) if (key !== INDEX) assert.equal(stored(page, key), value, `${key} 一個字都不差`)
 }
+/** 畫面還在開的時候，他就先開了一份新的。 */
+function startOwn(page) {
+  const doc = { id: 'n', title: '搶先開的', root: { id: 'n-root', text: '搶先開的', children: [] }, createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' }
+  page.scope.localStorage.setItem('mindflow.doc.n', JSON.stringify(doc))
+  page.scope.localStorage.setItem(INDEX, JSON.stringify({ version: 2, docs: [{ id: 'n', title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, thumbnail: '' }], trash: [], favorites: [] }))
+}
 const isEmpty = page => page.store.listDocuments().length + page.store.listTrashedDocuments().length === 0
 const home = phone => phone.boot({ page: 'home' })
 const listed = async page => (await page.docs()).filter(({ where }) => where === '清單').map(({ id }) => id)
@@ -409,9 +415,7 @@ test('重開之後還沒補好，他就先開了一份新的：新的留著，�
     if (op !== 'readFile' || path !== PENDING || added) return null
     added = true
     const [page] = phone.pages
-    const doc = { id: 'n', title: '搶先開的', root: { id: 'n-root', text: '搶先開的', children: [] }, createdAt: '2026-12-02T00:00:00.000Z', updatedAt: '2026-12-02T00:00:00.000Z' }
-    page.scope.localStorage.setItem('mindflow.doc.n', JSON.stringify(doc))
-    page.scope.localStorage.setItem(INDEX, JSON.stringify({ version: 2, docs: [{ id: 'n', title: doc.title, createdAt: doc.createdAt, updatedAt: doc.updatedAt, thumbnail: '' }], trash: [], favorites: [] }))
+    startOwn(page)
     return null
   }
   const page = await home(phone)
@@ -594,4 +598,169 @@ test('較新版本的 App 寫的備份：不整份放回，請他先更新', { s
   const said = await restoreFile(page, JSON.stringify(newer))
   assert.match(said, /較新版本.*更新/u)
   assert.doesNotMatch(said, WHOLE)
+})
+
+// ── 丙版外審（reviews/astra-planc.md）──
+
+const MARK = 'mindflow.backup.wholeRestore'
+const said = page => page.scope.document.querySelector('#dashboard-toast').textContent
+const SNAP = (id, text, createdAt = '2026-12-02T00:00:00.000Z') => ({ id, createdAt, title: '合約', nodeCount: 1, document: { id: 'a', title: '合約', root: { id: 'a-root', text, children: [] } } })
+/** 存檔可以，要清掉的時候清不掉。 */
+const stuckPending = phone => { let writes = 0; phone.fileFails = ({ op, path }) => (op === 'writeFile' && path === PENDING && (writes += 1) > 1 ? 'error' : null) }
+
+test('本機資料不見了，還沒救回來他就先建了新的：新的留著，舊的那份備份不會被之後的自動備份擠掉，也告訴他去哪裡拿', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const phone = world.device('手機')
+  let page = await home(phone)
+  await page.create('合約', ['甲'], { id: 'a' })
+  await phone.advance(121_000)
+  await phone.quit()
+  phone.loseLocalStorage()
+  let added = false
+  phone.fileFails = ({ op }) => {
+    if (op !== 'readFile' || added) return null
+    added = true
+    startOwn([...phone.pages][0])
+    return null
+  }
+  page = await home(phone)
+  assert.equal(added, true)
+  phone.fileFails = null
+  assert.deepEqual(await listed(page), ['n'], '他剛建的不能蓋掉')
+  assert.match(said(page), /沒有自動放回.*之前的內容還在/u)
+  for (let round = 0; round < 11; round += 1) {
+    await page.create(`新的 ${round}`)
+    await phone.advance(121_000)
+  }
+  const kept = [...phone.native.files].filter(([, text]) => text.includes('mindflow.doc.a'))
+  assert.equal(kept.length, 1, '舊的那份還在')
+  await page.click('從自動備份還原…')
+  const choices = page.scope.document.querySelector('[data-backup-items]').querySelectorAll('button')
+  const texts = []
+  for (const button of choices) texts.push(button.textContent)
+  choices[0].click()
+  await phone.settle()
+  assert.ok((await page.docs()).some(({ title }) => title.startsWith('合約（備份還原')), texts.join('｜'))
+})
+
+test('補齊的檢查不拖慢救援：讀完備份之前沒有動手，就照樣自動救回來', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const phone = world.device('手機')
+  let page = await home(phone)
+  await page.create('合約', ['甲'], { id: 'a' })
+  await phone.advance(121_000)
+  await phone.quit()
+  phone.loseLocalStorage()
+  const order = []
+  phone.fileFails = ({ op, path }) => { if (op === 'readFile') order.push(path.split('/').at(-1)); return null }
+  page = await home(phone)
+  assert.deepEqual(await listed(page), ['a'])
+  assert.equal(order[0], 'mindflow-backup.json', '備份第一個就開始讀，不排在補齊的檢查後面')
+  assert.match(said(page), /本機資料不見了，已自動從手機備份還原/u)
+})
+
+for (const [name, block, expected] of [
+  ['清不掉記下來的那個檔', () => {}, /再選一次。$/u],
+  ['連取消都記不下來', phone => { const full = phone.localStorageFails; phone.localStorageFails = key => key === MARK || full(key) }, /下次打開 App 會自己再試一次。$/u]
+]) {
+  test(`說了沒有放回來（${name}）：之後他自己又有的內容和版本，重開不會被備份蓋掉`, { skip: missing }, async t => {
+    const world = await createWorld(t)
+    const { text } = await oldPhone(world)
+    const backup = JSON.parse(text)
+    backup.entries['mindflow.named.a'] = JSON.stringify([{ id: 'named-1', name: '備份裡的', createdAt: '2026-12-01T00:00:00.000Z' }])
+    const phone = world.device('新手機')
+    let page = await home(phone)
+    phone.localStorageFails = quota('mindflow.doc.c')
+    block(phone)
+    stuckPending(phone)
+    assert.match(await restoreFile(page, JSON.stringify(backup)), expected)
+    phone.localStorageFails = phone.fileFails = null
+    // 之後同步拉回同一份、他改過，也留了版本、換了主題
+    page.store.createDocument({ ...parse(backup.entries['mindflow.doc.a']), title: '後來改的' })
+    page.scope.localStorage.setItem('mindflow.history.a', JSON.stringify([SNAP('unique2', '後來的版本')]))
+    page.scope.localStorage.setItem('mindflow.named.a', JSON.stringify([{ id: 'named-2', name: '後來取的', createdAt: '2026-12-02T00:00:00.000Z' }]))
+    page.scope.localStorage.setItem('mindflow.theme.default', 'my-own')
+    await phone.quit()
+    page = await home(phone)
+    assert.equal((await page.read('a')).title, '後來改的')
+    assert.equal(stored(page, 'mindflow.theme.default'), 'my-own')
+    const ids = key => parse(stored(page, key)).map(({ id }) => id)
+    assert.ok(ids('mindflow.history.a').includes('unique2'), '後來的版本還在')
+    assert.ok(ids('mindflow.named.a').includes('named-2'), '後來取名的還在')
+    if (name.startsWith('清不掉')) {
+      assert.deepEqual((await page.docs()).map(({ id }) => id), ['a'], '說過沒有放回來，就不會自己跑出來')
+      assert.equal(phone.native.files.get(PENDING), 'null')
+    } else {
+      assert.deepEqual(ids('mindflow.history.a'), ['snap-1', 'unique2'], '兩邊的版本都在，照時間排')
+      assert.deepEqual(ids('mindflow.named.a'), ['named-1', 'named-2'])
+      assert.deepEqual((await page.docs()).map(({ id }) => id), ['a', 'b', 'c', 'd'])
+    }
+  })
+}
+
+test('沒有放回來，真的跟沒按過一樣：離線時永久刪除的，接上同步照樣刪掉，不會跑回清單', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const phone = world.device('手機')
+  let page = await home(phone)
+  await page.create('合約', ['甲'], { id: 'a' })
+  await page.configure()
+  await page.sync()
+  await phone.quit()
+  page = await home(phone)
+  const { text } = await exported(page)
+  await page.deleteForever('a')
+  assert.equal(isEmpty(page), true)
+  const epoch = stored(page, 'mindflow.sync.storeEpoch')
+  phone.localStorageFails = quota('mindflow.doc.')
+  assert.match(await restoreFile(page, text), /^沒有放回來/u)
+  phone.localStorageFails = null
+  assert.equal(stored(page, 'mindflow.sync.storeEpoch'), epoch)
+  await page.sync()
+  await page.sync()
+  assert.deepEqual(await listed(page), [])
+})
+
+test('答應補回的版本紀錄：這段時間又存了新的版本，兩邊的都要在', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const { text } = await oldPhone(world)
+  const phone = world.device('新手機')
+  let page = await home(phone)
+  phone.localStorageFails = quota('mindflow.history.')
+  assert.match(await restoreFile(page, text), /清出空間後重開 App 會自己補上/u)
+  phone.localStorageFails = null
+  page.scope.localStorage.setItem('mindflow.history.a', JSON.stringify([SNAP('newer', '後來的版本', '2026-12-03T00:00:00.000Z')]))
+  await phone.quit()
+  page = await home(phone)
+  assert.deepEqual(parse(stored(page, 'mindflow.history.a')).map(({ id }) => id), ['snap-1', 'newer'])
+})
+
+test('補版本紀錄不能把空間塞滿：剩不多就先不補，之後真的有空間才補', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const { text, entries } = await oldPhone(world)
+  const phone = world.device('新手機')
+  let page = await home(phone)
+  phone.localStorageFails = quota('mindflow.history.')
+  assert.match(await restoreFile(page, text), WHOLE)
+  phone.localStorageFails = null
+  phone.storageQuota = phone.storageUsed() + 50_000
+  await phone.quit()
+  page = await home(phone)
+  assert.equal(stored(page, 'mindflow.history.a'), null, '補了就只剩一點點，他接著打的字會存不進去')
+  assert.ok(phone.storageUsed() < phone.storageQuota - 40_000)
+  phone.storageQuota = null
+  await phone.quit()
+  assertSame(await home(phone), entries)
+})
+
+test('整份放回之後沒存完就被關掉、重開接著放好：不能說成本機資料不見了', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const { text, entries } = await oldPhone(world)
+  const phone = world.device('新手機')
+  let page = await home(phone)
+  assert.match(await restoreFile(page, text), WHOLE)
+  phone.flushDisk(key => key !== MARK)
+  phone.crash()
+  page = await home(phone)
+  assertSame(page, entries)
+  assert.equal(said(page), '上次把備份放回來，還沒存完 App 就關掉了；剛剛已經接著放好。')
 })
