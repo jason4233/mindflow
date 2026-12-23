@@ -59,8 +59,9 @@ export class EditController {
     const nodeElement = this.nodesLayer.querySelector(`[data-node-id="${CSS.escape(id)}"]`)
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
-    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
-    const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML }
+    const padded = isPadded(textElement)
+    const original = padded ? '' : readText(textElement)
+    const armed = { id, nodeElement, textElement, original, originalHtml: textElement.innerHTML, padded }
     armed.compositionStart = () => this.promoteArmed()
     armed.beforeInput = event => this.handleArmedBeforeInput(event)
     armed.blur = () => queueMicrotask(() => {
@@ -130,6 +131,7 @@ export class EditController {
       textElement: armed.textElement,
       original: armed.original,
       originalHtml: armed.originalHtml,
+      padded: armed.padded,
       finishing: false,
       lastRange: null,
       pendingStyle: {},
@@ -153,15 +155,19 @@ export class EditController {
         if (this.session && document.activeElement !== this.session.textElement && !this.toolbar?.contains(document.activeElement)) this.commit()
       })
     }
-    const selectionChange = () => {
-      this.captureRange()
-      // 空節點墊著一個看不見的字元：還只有它的時候，記下游標在哪——全選就是會被取代，否則會留在字的後面或前面
-      if (session.originalHtml !== '\u200b' || textElement.textContent !== '\u200b') return
+    const selectionChange = () => this.captureRange()
+    // 空節點墊著一個看不見的字元（padded）：還沒打字的時候記下游標在哪，它之後會留在字的前面或後面；選起來再打，就是被取代掉了。
+    // 每次輸入之前當場看：selectionchange 會晚一步
+    const trackPad = () => {
+      if (!session.padded) return
       const selection = window.getSelection()
       if (!textElement.contains(selection.anchorNode)) return
-      session.placeholder = String(selection).includes('\u200b') ? null : selection.anchorOffset === 0 ? 'last' : 'first'
+      if (!session.touched) session.placeholder = selection.anchorOffset === 0 && selection.isCollapsed ? 'last' : 'first'
+      session.covered = coversPad(textElement, selection, session.placeholder)
     }
-    const liveChange = () => {
+    const liveChange = event => {
+      if (session.covered && /^(?:insert|delete)/u.test(event?.inputType ?? '')) session.padded = false
+      session.covered = false
       session.touched = true
       if (typeof this.onLiveChange === 'function') this.onLiveChange()
     }
@@ -175,15 +181,21 @@ export class EditController {
         const before = readSession(session)
         if (before.changed) (session.checkpoints ||= []).push(before)
       }
+      // execCommand 貼上沒有 beforeinput
+      trackPad()
       pasteAsText(event)
     }
     this.session.paste = paste
+    this.session.trackPad = trackPad
     textElement.addEventListener('keydown', keydown)
     textElement.addEventListener('paste', paste)
     textElement.addEventListener('blur', blur)
     textElement.addEventListener('input', liveChange)
     textElement.addEventListener('compositionend', liveChange)
     document.addEventListener('selectionchange', selectionChange)
+    textElement.addEventListener('beforeinput', trackPad)
+    // 選到節點直接打的，第一個字的 beforeinput 已經過了
+    trackPad()
   }
 
   start(id, initialText = null) {
@@ -195,13 +207,15 @@ export class EditController {
     const textElement = nodeElement?.querySelector('.mind-node__text')
     if (!textElement) return false
 
-    const original = textElement.textContent === '\u200b' ? '' : readText(textElement)
+    const padded = isPadded(textElement)
+    const original = padded ? '' : readText(textElement)
     this.session = {
       id,
       nodeElement,
       textElement,
       original,
       originalHtml: textElement.innerHTML,
+      padded,
       finishing: false,
       lastRange: null,
       pendingStyle: {},
@@ -210,7 +224,10 @@ export class EditController {
     nodeElement.classList.add('is-editing')
     textElement.contentEditable = 'true'
     textElement.spellcheck = false
-    if (initialText !== null) textElement.textContent = initialText
+    if (initialText !== null) {
+      textElement.textContent = initialText
+      this.session.padded = false
+    }
     // 手機上讓畫布平移帶過去就好，瀏覽器自己捲動會把整個畫面推歪
     textElement.focus({ preventScroll: document.body.classList.contains('is-mobile-chrome') })
     placeCaret(textElement, initialText === null)
@@ -276,7 +293,7 @@ export class EditController {
     this.session.finishing = true
     const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
     // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
-    if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
+    if (isUntouched(this.session) && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
       const { touched } = this.session
       this.cleanup()
       // 打了又改回原樣：中途存過的那份要蓋回來
@@ -320,6 +337,7 @@ export class EditController {
     if (!session) return
     session.textElement.removeEventListener('keydown', session.keydown)
     session.textElement.removeEventListener('paste', session.paste)
+    session.textElement.removeEventListener('beforeinput', session.trackPad)
     session.textElement.removeEventListener('blur', session.blur)
     if (session.liveChange) {
       session.textElement.removeEventListener('input', session.liveChange)
@@ -470,11 +488,28 @@ export class EditController {
   }
 }
 
+/** 真的是空的、畫面上墊著一個看不見的字元（render.js 標的；他自己貼的同一種字元不算）。 */
+const isPadded = element => Boolean(element.hasAttribute?.('data-padded')) && element.textContent === '\u200b'
+
+/** 選取範圍有沒有蓋到墊的那一個：它在最前面或最後面。 */
+function coversPad(element, selection, where) {
+  if (selection.isCollapsed || !selection.rangeCount) return false
+  const rest = document.createRange()
+  rest.selectNodeContents(element)
+  const range = selection.getRangeAt(0)
+  if (where === 'last') rest.setStart(range.endContainer, range.endOffset)
+  else rest.setEnd(range.startContainer, range.startOffset)
+  return String(rest) === ''
+}
+
+/** 畫面跟開始打字時一樣，而且不是「把墊的那個換成他自己貼的」。 */
+const isUntouched = ({ textElement, originalHtml, original, padded }) => textElement.innerHTML === originalHtml && (padded !== false || original !== '' || originalHtml !== '\u200b')
+
 /** 進行中那次編輯畫面上的字。 */
 function readSession(session) {
   const { id, textElement, original, originalHtml } = session
   // 畫面一個字都沒動：回原文，不重新解析（結尾的換行一解析就少一個，存檔會把它寫回去）
-  if (originalHtml !== undefined && textElement.innerHTML === originalHtml) {
+  if (originalHtml !== undefined && isUntouched(session)) {
     const html = typeof document === 'undefined' ? '' : normalizeRichHtml(originalHtml)
     return { id, text: original, richText: hasRichFormatting(html) ? html : null, changed: false }
   }
@@ -513,8 +548,8 @@ function normalizeEditableText(text) {
 }
 
 // 空節點畫面上墊著一個看不見的字元：它還在就只拿掉那一個，自己打的、貼的同一種字元留著
-function withoutPlaceholder(text, { originalHtml, placeholder }) {
-  if (originalHtml !== '\u200b' || placeholder === null) return text
+function withoutPlaceholder(text, { padded, placeholder }) {
+  if (!padded) return text
   if (placeholder === 'first') return text.replace('\u200b', '')
   if (placeholder === 'last') return text.replace(/\u200b(?!.*\u200b)/su, '')
   return text === '\u200b' ? '' : text

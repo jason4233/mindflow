@@ -228,7 +228,7 @@ function createHistoryPanel(ctx) {
       const result = saveNamedVersion(ctx.doc, nameInput.value)
       if (!result.ok) {
         ctx.notify?.(result.reason === 'full'
-          ? `自己存的版本最多 ${NAMED_LIMIT} 個，請先刪掉一個再存。`
+          ? `自己存的版本最多 ${NAMED_LIMIT} 個，請先刪掉 ${result.extra} 個再存。`
           : '空間不夠，這個版本沒有存下來。')
         return
       }

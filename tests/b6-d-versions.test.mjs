@@ -51,30 +51,35 @@ test('沒打名字給預設名；壞掉的紀錄讀成空清單', () => {
   assert.deepEqual(named.listNamedVersions(doc.id), [])
 })
 
-test('存完剩不到 50 萬字就收回，原本的版本不動、不留佔位', () => {
+test('存完剩不到 50 萬字就不存，原本的版本不動、不留佔位', () => {
+  const FULL = 5 * 1024 * 1024
   const doc = createDefaultDoc()
   const map = new Map()
-  let quota = Infinity
   const used = () => [...map].reduce((sum, [key, value]) => sum + key.length + value.length, 0)
   const limited = {
+    get length() { return map.size },
+    key: index => [...map.keys()][index],
     getItem: key => map.get(key) ?? null,
     removeItem: key => void map.delete(key),
     setItem(key, value) {
-      if (used() - (map.has(key) ? key.length + map.get(key).length : 0) + key.length + value.length > quota) throw new Error('quota')
+      if (used() - (map.has(key) ? key.length + map.get(key).length : 0) + key.length + value.length > FULL) throw new Error('quota')
       map.set(key, value)
     }
   }
+  const fillTo = room => { map.delete('other'); map.set('other', 'x'.repeat(FULL - used() - room - 'other'.length)) }
   assert.ok(named.saveNamedVersion(doc, '第一個', limited).ok)
+  const one = map.get(`mindflow.named.${doc.id}`).length
+  fillTo(named.NAMED_ROOM + one - 100) // 版本本身放得下，剩下的不夠 50 萬
   const before = [...map]
-  quota = used() * 2 + named.NAMED_ROOM - 100 // 版本本身放得下，剩下的不夠 50 萬
   assert.equal(named.saveNamedVersion(doc, '第二個', limited).reason, 'storage')
   assert.deepEqual([...map], before)
-  quota += 2000
+  fillTo(named.NAMED_ROOM + one + 100)
   assert.ok(named.saveNamedVersion(doc, '第二個', limited).ok)
-  assert.deepEqual([...map.keys()], [`mindflow.named.${doc.id}`])
+  assert.ok(FULL - used() >= named.NAMED_ROOM)
+  assert.deepEqual([...map.keys()].sort(), [`mindflow.named.${doc.id}`, 'other'])
   // 第一次存就不夠：整個 key 都不留
   const fresh = createDefaultDoc()
-  quota = used() + 5000
+  fillTo(5000)
   assert.equal(named.saveNamedVersion(fresh, 'x', limited).reason, 'storage')
   assert.equal(map.has(`mindflow.named.${fresh.id}`), false)
 })

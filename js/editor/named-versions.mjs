@@ -4,13 +4,13 @@
  * 每份文件最多 10 個，滿了要自己刪一個，不會自動擠掉舊的。
  * key 是 mindflow. 開頭，所以跟自動版本一樣會進備份；只在這台裝置，不同步。
  */
+import { roomLeft } from '../storage-room.mjs'
 import { createId, normalizeDoc, structuredCloneSafe, walkNodes } from './model.js'
 
 export const NAMED_LIMIT = 10
 export const NAME_LENGTH = 40
-// 存完至少還要剩這麼多字的空間，才不會害文件、偏好之後存不進去（做法同 clipboard.js 的 storeClip）
+// 存完至少還要剩這麼多字的空間，才不會害文件、偏好之後存不進去
 export const NAMED_ROOM = 500_000
-const ROOM_KEY = 'mfnamed.room'
 
 const keyOf = docId => `mindflow.named.${docId}`
 
@@ -25,10 +25,10 @@ export function listNamedVersions(docId, storage = globalThis.localStorage) {
   }
 }
 
-/** 回傳 { ok, reason: 'full'|'storage', version }。存不下的時候原本的一個都不動。 */
+/** 回傳 { ok, reason: 'full'|'storage', extra, version }。存不下的時候原本的一個都不動；extra＝滿了要先刪幾個。 */
 export function saveNamedVersion(doc, name, storage = globalThis.localStorage) {
   const versions = listNamedVersions(doc.id, storage)
-  if (versions.length >= NAMED_LIMIT) return { ok: false, reason: 'full' }
+  if (versions.length >= NAMED_LIMIT) return { ok: false, reason: 'full', extra: versions.length - NAMED_LIMIT + 1 }
   const document = structuredCloneSafe(normalizeDoc(doc))
   let nodeCount = 0
   walkNodes(document.root, () => { nodeCount += 1 })
@@ -44,23 +44,11 @@ export function saveNamedVersion(doc, name, storage = globalThis.localStorage) {
     structures
   }
   const key = keyOf(doc.id)
-  const before = storage.getItem(key)
-  let stored = false
-  let kept = false
-  try {
-    storage.setItem(key, JSON.stringify([...versions, version]))
-    stored = true
-    storage.setItem(ROOM_KEY, ' '.repeat(NAMED_ROOM))
-    kept = true
-  } catch { /* 空間不夠，下面收回 */ }
-  try { storage.removeItem(ROOM_KEY) } catch { /* 同上 */ }
-  if (kept) return { ok: true, version }
-  if (stored) {
-    // 寫回原本的內容（比較小，一定放得下）
-    if (before === null) storage.removeItem(key)
-    else storage.setItem(key, before)
-  }
-  return { ok: false, reason: 'storage' }
+  const next = JSON.stringify([...versions, version])
+  const more = next.length - (storage.getItem(key)?.length ?? -key.length)
+  if (roomLeft(storage) - more < NAMED_ROOM) return { ok: false, reason: 'storage' }
+  try { storage.setItem(key, next) } catch { return { ok: false, reason: 'storage' } }
+  return { ok: true, version }
 }
 
 export function removeNamedVersion(docId, versionId, storage = globalThis.localStorage) {

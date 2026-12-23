@@ -653,11 +653,9 @@ function settleInputs() {
 /** 給版本還原、看大圖：先收下、存好，回報有沒有存成功。 */
 async function flushLocal() {
   saveNow(true)
-  return { ok: isStored() }
+  // 按 Esc 取消之後要把原文蓋回去：蓋不回去（空間滿）時 dirty 是 false，儲存區裡卻還是取消掉的那一份
+  return { ok: !saveBlocked && !dirty && !liveSnapshotPersisted }
 }
-
-// 按 Esc 取消之後要把原文蓋回去：蓋不回去（空間滿）時 dirty 是 false，儲存區裡卻還是取消掉的那一份。
-const isStored = () => !saveBlocked && !dirty && !liveSnapshotPersisted
 
 function saveNow(force = false) {
   // 關窗／強制存檔才 commit（結束編輯無妨）；週期性存檔改用快照，
@@ -709,7 +707,11 @@ function saveNow(force = false) {
     toolbar?.setSaveStatus('failed')
     // 部分寫入：文件本體已落盤，先把版本戳校正到已生效的值，
     // 否則下一次存檔會與自己剛寫入的版本衝突、把使用者鎖在衝突橫幅裡
-    if (error?.appliedUpdatedAt) lastSavedUpdatedAt = error.appliedUpdatedAt
+    if (error?.appliedUpdatedAt) {
+      lastSavedUpdatedAt = error.appliedUpdatedAt
+      // 內容已經是現在這一份了（只有目錄或版本紀錄沒寫成），不算還留著取消掉的字
+      if (!restoreLiveEdit) liveSnapshotPersisted = false
+    }
     if (error?.name === 'MindflowSaveConflictError') {
       // 另一個視窗已寫入較新版本：停止自動存檔，讓使用者決定，不做任何靜默覆蓋
       saveBlocked = true
@@ -858,8 +860,8 @@ window.__mindflowFlushLocal = flushLocal
 initializeMobileApp({
   page: 'editor',
   saveNow: () => saveNow(true),
-  // 存檔被衝突擋住或寫入失敗：不能離開，否則記憶體裡的修改會遺失。
-  canLeave: isStored,
+  // 存檔被衝突擋住或寫入失敗時 dirty 仍為 true：不能離開，否則記憶體裡的修改會遺失。
+  canLeave: () => !saveBlocked && !dirty,
   getSyncApi: getMobileSyncApi,
   onBack() {
     if (closeTopPanel()) return true

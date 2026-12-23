@@ -10,12 +10,10 @@ export function showRestoredNoticeIfNeeded({ windowRef = globalThis.window, docu
   let message
   const restored = consumeRestoredNotice(windowRef)
   const failed = restored ? null : consumeRestoreFailedNotice(windowRef)
-  if (restored) {
-    message = restored === 'placed'
-      ? '上次把備份放回來，還沒存完 App 就關掉了；剛剛已經接著放好。'
-      : '本機資料不見了，已自動從手機備份還原。'
-  } else if (failed === 'late') {
-    message = '本機資料不見了。還沒救回來，這台就有了新的文件，所以沒有自動放回，免得蓋掉新的。之前的內容還在：到「同步設定 → 手機備份 → 從自動備份還原」選標著「還原失敗時保留」的備份。'
+  if (restored === true) {
+    message = '本機資料不見了，已自動從手機備份還原。'
+  } else if (restored) {
+    message = `上次把備份放回來，還沒存完 App 就關掉了；剛剛已經接著放好。${restored === 'partial' ? '手機空間不夠，還有一些版本紀錄或設定沒放下，清出空間後重開 App 會自己補上。' : ''}`
   } else if (failed) {
     const undo = failed === 'partial'
       ? '撤回沒有完全成功，首頁可能只出現部分文件。'

@@ -325,25 +325,23 @@ export function createMobileBackupStore({
 
   /**
    * 儲存區整個不見（沒有索引也沒有文件）才自動還原；使用者刻意清空（空索引）不復活。
-   * 回傳 true 代表已寫回 localStorage，呼叫端應重新載入頁面；'late' 代表救回來之前他已經建了新的文件，沒有放回，備份另外留了一份。
-   * @param {boolean} [options.lost]  頁面一載入時就看到儲存區不見了（之後再看，他可能已經建了新文件）
-   * @param {Promise<object | null>} [options.latest]  已經先開始讀的最新備份
+   * 回傳 true 代表已寫回 localStorage，呼叫端應重新載入頁面。
    */
-  async function restoreLatestIfEmpty({ lost = false, latest = null } = {}) {
+  async function restoreLatestIfEmpty() {
     // 偵測的當下、await 之前：讀不到索引就先清掉識別碼（沒有備份、還原失敗或使用者先建文件時，同步都不信任舊 base）
     forgetStoreEpochIfStorageLost(storage)
-    if (!lost && hasIntentionalMindflowState(readStorageEntries(storage))) return false
-    const backup = await (latest ?? readLatestBackup())
+    if (hasIntentionalMindflowState(readStorageEntries(storage))) return false
+    const backup = await readLatestBackup()
     if (!backup) return false
     // 先記下這份來源：還原若失敗、另存又失敗，之後的備份輪替會先停下來（跨重開也有效）。
     // 記錄本身也可能因空間不足而失敗，所以同時記在記憶體裡，這次開啟期間一樣暫停輪替。
     pendingRestoreSource = backup.path
     await writePendingMarker(backup.path).catch(() => {})
     // 讀備份與記錄的這段時間使用者可能已經新增了文件：寫入前在同一段執行裡再確認一次，免得備份的索引蓋掉新文件。
-    // 沒有放回去的這份要另外留著：接下來的自動備份只有新文件，輪幾次就把它擠掉了。
     if (hasIntentionalMindflowState(readStorageEntries(storage))) {
-      await ensureRestoreSourceProtected()
-      return 'late'
+      pendingRestoreSource = null
+      await writePendingMarker(null).catch(() => {})
+      return false
     }
     try {
       writeOrRollBack(storage, Object.entries(backup.entries))
@@ -499,13 +497,13 @@ export function createMobileBackupStore({
  * 在原生 App 裡啟動備份：先檢查是否需要自動還原（完成前不讓同步開始），再每 2 分鐘備份一次、進背景時也備份。
  * 回傳 { ready, store }；ready 解析為 false 表示照常啟動，已還原時頁面會重新載入、ready 不再解析。
  */
-/** 自動還原後重新載入的頁面呼叫一次：回傳 true 表示剛從備份還原，'placed' 表示接著放完上次整份放回來的，應提示使用者。 */
+/** 自動還原後重新載入的頁面呼叫一次：回傳 true 表示剛從備份還原；'placed'、'partial' 表示接著放完上次整份放回來的（partial＝還有設定沒放下），應提示使用者。 */
 export function consumeRestoredNotice(windowRef = globalThis.window) {
   try {
     const value = windowRef?.sessionStorage?.getItem('mindflow.backup.restored')
-    if (value !== '1' && value !== 'placed') return false
+    if (!['1', 'placed', 'partial'].includes(value)) return false
     windowRef.sessionStorage.removeItem('mindflow.backup.restored')
-    return value === 'placed' ? 'placed' : true
+    return value === '1' ? true : value
   } catch {
     return false
   }
@@ -527,21 +525,14 @@ export function startMobileBackups({
   const store = createMobileBackupStore({ filesystem, storage, share, importCopy })
   const backup = reason => store.writeBackup({ reason }).catch(error => console.error('MindFlow 手機備份失敗', error))
 
-  // 資料是不是不見了，現在就要看：等檔案讀完，他可能已經建了新的一份。備份也現在就開始讀，補齊的檢查才不會拖慢救援。
-  const lost = !hasIntentionalMindflowState(readStorageEntries(storage))
-  const latest = lost ? store.readLatestBackup() : null
-  latest?.catch(() => {})
-
-  // 上次整份放回來還沒放好的先補齊，才看得出這台是不是空的。補不齊也要照常檢查。
-  const finished = finishPending({ store, storage, session: windowRef?.sessionStorage }).catch(error => {
+  // 資料是不是不見了，現在就要看、一刻都不等：等別的檔讀完，他可能已經建了新的一份。
+  // 不用救援的，才接著補上次整份放回來還沒放好的。補不齊也要照常開。
+  const ready = store.restoreLatestIfEmpty().then(restored => restored || finishPending({ store, storage, session: windowRef?.sessionStorage }).catch(error => {
     console.error('MindFlow：上次整份放回來沒有補齊', error)
     return false
-  })
-  const ready = finished.then(placed => (placed ? 'placed' : store.restoreLatestIfEmpty({ lost, latest }))).then(restored => {
-    if (restored === 'late') {
-      try { windowRef.sessionStorage?.setItem(RESTORE_FAILED_NOTICE_KEY, 'late') } catch { /* 只影響提示 */ }
-    } else if (restored) {
-      try { windowRef.sessionStorage?.setItem('mindflow.backup.restored', restored === 'placed' ? 'placed' : '1') } catch { /* 只影響提示 */ }
+  })).then(restored => {
+    if (restored) {
+      try { windowRef.sessionStorage?.setItem('mindflow.backup.restored', restored === true ? '1' : restored) } catch { /* 只影響提示 */ }
       reload()
       return new Promise(() => {})
     }
@@ -562,14 +553,14 @@ export function startMobileBackups({
 }
 
 /**
- * 啟動時的自動還原沒有放回去：回傳一次（失敗是 true；撤回沒完成是 'partial'；他先建了新文件是 'late'），讓頁面提示使用者到「手機備份」手動還原。
+ * 啟動時的自動還原失敗過：回傳一次（true；撤回沒完成時回傳 'partial'），讓頁面提示使用者到「手機備份」手動還原。
  */
 export function consumeRestoreFailedNotice(windowRef = globalThis.window) {
   try {
     const value = windowRef?.sessionStorage?.getItem(RESTORE_FAILED_NOTICE_KEY)
-    if (value !== '1' && value !== 'partial' && value !== 'late') return false
+    if (value !== '1' && value !== 'partial') return false
     windowRef.sessionStorage.removeItem(RESTORE_FAILED_NOTICE_KEY)
-    return value === '1' ? true : value
+    return value === 'partial' ? 'partial' : true
   } catch {
     return false
   }

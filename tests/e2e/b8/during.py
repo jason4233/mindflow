@@ -528,6 +528,75 @@ def only_zero_width(p, label):
     check(f'{label}_kept', p.saved('b') == '\u200b', repr(p.saved('b')))
 
 
+def zero_width_again(p, label):
+    """丙版複審 5：內容本來就只有一個看不見的字元（他自己貼的），再接著打，那個字元還在；真的空的節點不能多出來"""
+    reload_with(p, """async () => { const s = await import('/js/store.js'); const d = s.loadDocument('doc')
+      d.root.children.find(n => n.id === 'b').text = '\\u200b'; d.root.children.find(n => n.id === 'w').text = ''
+      s.saveDocument(d); await s.flushStorage?.() }""")
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('x')
+    p.wait(1200)
+    p.page.keyboard.press('Enter')
+    check(f'{label}_kept', p.saved('b') == '\u200bx', repr(p.saved('b')))
+    p.edit('w')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('y')
+    p.page.keyboard.press('Enter')
+    check(f'{label}_no_extra', p.saved('w') == 'y', repr(p.saved('w')))
+
+
+def zero_width_into_empty(p, label):
+    """丙版複審 5：空節點裡只貼一個看不見的字元；先打字再全選改貼也一樣"""
+    reload_with(p, TAILED)
+    p.edit('w')
+    p.page.keyboard.press('Control+a')
+    if p.kind == 'pc':
+        p.page.keyboard.insert_text('\u200b')
+    else:
+        p.page.evaluate(PASTE, '\u200b')
+    p.wait(1200)
+    p.page.keyboard.press('Enter')
+    check(f'{label}_only', p.saved('w') == '\u200b', repr(p.saved('w')))
+    reload_with(p, TAILED)
+    p.edit('w')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('打')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.insert_text('a\u200bb')
+    p.page.keyboard.press('Enter')
+    check(f'{label}_after_typing', p.saved('w') == 'a\u200bb', repr(p.saved('w')))
+    # 選到節點直接打（沒有先進打字框）、打了又刪光，都不能留下墊的那個
+    reload_with(p, TAILED)
+    p.page.locator(p.q('w')).click()
+    p.wait(300)
+    p.page.keyboard.type('zz')
+    p.page.keyboard.press('Enter')
+    check(f'{label}_direct', p.saved('w') == 'zz', repr(p.saved('w')))
+    reload_with(p, TAILED)
+    p.edit('w')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('打')
+    p.page.keyboard.press('Backspace')
+    p.page.keyboard.press('Enter')
+    check(f'{label}_erased', p.saved('w') == '', repr(p.saved('w')))
+
+
+def history_write_fails(p, label):
+    """丙版複審 12：內容寫好了、只有版本紀錄沒寫成，不能說成還沒存好，也不能把他關在編輯器裡"""
+    p.page.evaluate("""() => { const set = Storage.prototype.setItem
+      Storage.prototype.setItem = function (k, v) { if (String(k).startsWith('mindflow.history.')) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v) }
+      for (const k of Object.keys(localStorage)) if (k.startsWith('mindflow.history.')) localStorage.removeItem(k) }""")
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.insert_text('打了')
+    p.wait(1500)
+    p.page.keyboard.press('Escape')
+    p.wait(300)
+    got = p.page.evaluate("async () => window.__mindflowFlushLocal()")
+    check(f'{label}_stored', got == {'ok': True} and p.saved('b') == '乙', (got, repr(p.saved('b'))))
+
+
 def nearly_full(p, label):
     """丙版外審 1：空間快滿時開圖不能多寫東西，擠掉接著打的字或歷史版本"""
     p.page.goto(URL + '/index.html')
@@ -583,7 +652,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 

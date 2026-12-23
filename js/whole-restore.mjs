@@ -2,21 +2,23 @@
  * 空的手機從備份檔整份放回來：文件編號、回收筒、收藏、版本紀錄、單獨設過的排法、主題都照原樣，不當副本加入。
  * 換手機、或移除 App 再裝新的時候用。這台有任何一份文件（回收筒裡的也算）就不走這裡。
  *
- * localStorage 寫進去要過幾秒才真的到磁碟，中間 App 被關掉就沒了，所以先把整份記成 App 私有資料夾裡的一個檔，才開始放：
+ * 先一口氣放進 localStorage：放不下就當場全部撤回，跟沒按過一樣，之後也不會自己跑出來。
+ * 放得下，才把整份記成 App 私有資料夾裡的一個檔，然後說放好了。localStorage 寫進去要過幾秒才真的到磁碟，中間 App 被關掉就沒了：
  *   放的順序是文件、設定、目錄，最後才是記號（MARK）。localStorage 照寫入的先後落盤，
  *   所以重開之後看得到記號，就是全部都在；看不到，就照那個檔重放一次（finishWholeRestore）。
- *   目錄放在後面，是連那個檔都沒存到的時候（整支手機斷電），清單上還是空的，同一個備份檔可以再選一次。
+ *   目錄放在後面，是連那個檔都沒存到的時候，清單上還是空的，同一個備份檔可以再選一次。
  */
 import { DOCUMENT_INDEX_KEY, DOCUMENT_KEY_PREFIX } from './backup-rules.mjs'
 import { backupDocuments, formatBackupStamp, readStorageEntries, writeOrRollBack } from './mobile-backup.mjs'
+import { roomLeft } from './storage-room.mjs'
 import { SNAPSHOT_LIMIT } from './store.js'
 import { STORE_EPOCH_KEY, assertSupportedDocument, newStoreEpoch } from './sync-plan.mjs'
 
-/** { id: 哪一次放的, epoch: 放的時候換的本機識別碼, left: 放不下、還沒放好的設定 }；或 { id, cancelled }：說過沒有放回來，那個檔卻清不掉 */
+/** { id: 哪一次放的, epoch: 放的時候換的本機識別碼, left: 放不下、還沒放好的設定 } */
 const MARK = 'mindflow.backup.wholeRestore'
-/** 之後才補的設定，補完至少還要剩這麼多字的空間：不能為了舊的版本紀錄，害他接著打的字存不進去。 */
+/** 版本紀錄（自動的、自己取名的）最占空間：放完至少還要剩這麼多字，不能為了舊版本害他接著打的字存不進去。 */
 const ROOM = 200_000
-const ROOM_KEY = 'mfrestore.room'
+const VERSIONS = /^mindflow\.(history|named)\./u
 /** 跟著某一份文件的設定：那份文件後來刪掉了，就不要再補。 */
 const PER_DOCUMENT = /^mindflow\.(?:history|named|gamma|viewmode)\.(.+)$/u
 
@@ -67,36 +69,51 @@ function mergeIndex(raw, { docs, trash, favorites }) {
   return JSON.stringify({ version: 2, docs: [...mine.docs, ...added(docs)], trash: [...mine.trash, ...added(trash)], favorites: [...new Set([...mine.favorites, ...favorites])] })
 }
 
-/** 之後才補的設定，這台已經有自己的一份：版本紀錄兩邊的都留、照時間排，其他以這台的為準。回傳要寫的內容，null＝不用動。 */
+/**
+ * 之後才補的設定，這台已經有自己的一份：版本紀錄兩邊的都留，其他以這台的為準。回傳要寫的內容，null＝不用動。
+ * 這台的排在後面、一個都不丟（手機的時鐘可能不準，不照時間排）；自動版本有上限，剩下的位置才給備份裡最新的幾個。
+ */
 function combine(key, backup, mine) {
   if (mine === null) return backup
-  const kind = /^mindflow\.(history|named)\./u.exec(key)?.[1]
   const [now, old] = [mine, backup].map(parseJson)
-  if (!kind || !Array.isArray(now) || !Array.isArray(old)) return null
+  if (!VERSIONS.test(key) || !Array.isArray(now) || !Array.isArray(old)) return null
   const extra = old.filter(item => item?.id && !now.some(version => version?.id === item.id))
-  if (!extra.length) return null
-  const all = [...extra, ...now].sort((one, other) => Date.parse(one?.createdAt) - Date.parse(other?.createdAt))
-  return JSON.stringify(kind === 'history' ? all.slice(-SNAPSHOT_LIMIT) : all)
+  const kept = key.startsWith('mindflow.history.') ? extra.slice(Math.max(0, extra.length - Math.max(0, SNAPSHOT_LIMIT - now.length))) : extra
+  return kept.length ? JSON.stringify([...kept, ...now]) : null
 }
 
 /**
- * 放進 localStorage；放不下就全部撤回、丟出錯誤。回傳放不下、先沒放的設定。中間不能 await。
+ * 放進 localStorage；文件和目錄放不下就全部撤回、丟出錯誤。回傳先沒放的設定。中間不能 await。
  * @param {boolean} options.again  重開之後重放：這台後來又有的不蓋掉
  */
 function place({ storage, session }, { id, docs, settings, index }, { again = false } = {}) {
   const wanted = Object.entries(settings)
     .map(([key, value]) => [key, again ? combine(key, value, storage.getItem(key)) : value])
     .filter(([, value]) => value !== null)
-  const left = writeOrRollBack(storage, [
-    ...Object.entries(docs).filter(([key]) => storage.getItem(key) === null),
     // 小的先放：版本紀錄最大，不能擠掉主題和排法。
-    ...wanted.sort(([, one], [, other]) => one.length - other.length),
-    [DOCUMENT_INDEX_KEY, mergeIndex(storage.getItem(DOCUMENT_INDEX_KEY), index)],
-    [MARK, progress => JSON.stringify({ id, ...progress })]
+    .sort(([, one], [, other]) => one.length - other.length)
+  const added = Object.entries(docs).filter(([key]) => storage.getItem(key) === null)
+  const list = mergeIndex(storage.getItem(DOCUMENT_INDEX_KEY), index)
+  let room = roomLeft(storage) - ROOM - size([...added, [DOCUMENT_INDEX_KEY, list], ...wanted.filter(([key]) => !VERSIONS.test(key))])
+  const tight = []
+  const fits = wanted.filter(([key, value]) => {
+    if (!VERSIONS.test(key)) return true
+    const more = size([[key, value]]) - (storage.getItem(key)?.length ?? 0)
+    if (more > room) { tight.push(key); return false }
+    room -= more
+    return true
+  })
+  const left = writeOrRollBack(storage, [
+    ...added,
+    ...fits,
+    [DOCUMENT_INDEX_KEY, list],
+    [MARK, progress => JSON.stringify({ id, epoch: progress.epoch, left: [...tight, ...progress.left] })]
   ], { spare: key => Object.hasOwn(settings, key), undoEpoch: !again })
   rememberRun(session, id)
-  return left
+  return [...tight, ...left]
 }
+
+const size = entries => entries.reduce((sum, [key, value]) => sum + key.length + value.length, 0)
 
 /** sessionStorage 換頁還在、App 重開就沒了：用來分辨 localStorage 讀到的是不是真的從磁碟來的。 */
 function rememberRun(session, id) {
@@ -116,99 +133,92 @@ export async function restoreFromScreen(backup, { store, confirm, say, windowRef
 
   const count = backupDocuments(backup.entries).length
   if (!confirm(`這台現在是空的。要把 ${formatBackupStamp(backup.createdAt)} 的備份（${count} 份文件）整份照原樣放回來嗎？`)) return
+  // 上一次整份放回來記的檔先清掉：這次的萬一沒記成，下次打開才不會拿舊的來補，把他後來刪掉的又放回來。
+  await store.writeWholeRestore(null).catch(error => console.warn('MindFlow：上次的紀錄清不掉', error))
+  // 剛剛這段時間，同步可能剛好放了文件進來。
+  if (!isEmpty(storage, content.docs)) return say('沒有放回來（這台剛剛多了文件）。備份檔沒有動，再選一次就會以副本加入。', 'error')
   say('正在放回來，先不要關掉 App…', 'progress')
   const pending = { id: newStoreEpoch(), ...content }
   let left
   try {
-    await store.writeWholeRestore(JSON.stringify(pending))
-    // 存檔的這段時間，同步或別的視窗可能剛好放了文件進來。
-    if (!isEmpty(storage, content.docs)) throw Object.assign(new Error('not empty'), { reason: '這台剛剛多了文件' })
     left = place({ storage, session }, pending)
   } catch (error) {
-    const cancelled = await cancel(store, storage, pending.id)
-    const full = error?.name === 'QuotaExceededError' || /space|ENOSPC|空間/iu.test(String(error?.message))
-    say(`沒有放回來（${error?.reason ?? (full ? '手機空間不夠' : '檔案寫不進去')}），這台還是原來的樣子。備份檔沒有動，${full ? '清出空間後' : '重開 App 後'}${cancelled ? '再選一次' : '下次打開 App 會自己再試一次'}。`, 'error')
+    console.error('MindFlow：整份放回來沒有成功', error)
+    say('沒有放回來（手機空間不夠），這台還是原來的樣子。備份檔沒有動，清出空間後再選一次。', 'error')
     return
   }
+  const recorded = await store.writeWholeRestore(JSON.stringify(pending)).then(() => true, () => false)
   const parts = [`已把備份整份放回來：${ids.length} 份文件（其中 ${content.index.trash.length} 份在回收筒）`]
   if (broken.length) parts.push(`${broken.map(title => `《${title}》`).join('、')}在備份檔裡就打不開，沒有放回來`)
   const histories = left.filter(key => key.startsWith('mindflow.history.')).length
+  if (!recorded) parts.push('還沒完全存進手機，先不要關掉 App，等一分鐘')
   if (left.length) parts.push(`手機空間不夠，還有${histories ? ` ${histories} 份文件的版本紀錄` : '一些設定'}沒放好，清出空間後重開 App 會自己補上`)
   say(`${parts.join('；')}。`, parts.length > 1 ? 'warning' : 'success')
   windowRef.dispatchEvent(new windowRef.CustomEvent('mindflow:sync-applied', { detail: { changedDocIds: ids, source: 'backup-restore' } }))
 }
 
-/** 說了沒有放回來，就不能下次打開又自己放。清掉記下來的那個檔；清不掉就在 localStorage 記一筆。都不行回傳 false。 */
-async function cancel(store, storage, id) {
-  try {
-    await store.writeWholeRestore(null)
-    return true
-  } catch { /* 改記在 localStorage */ }
-  try {
-    storage.setItem(MARK, JSON.stringify({ id, cancelled: true }))
-    return true
-  } catch {
-    return false
-  }
-}
-
 /**
  * 每次打開頁面、同步開始之前叫一次：上次放到一半，或放好了但還沒真的進磁碟就被關掉的，補齊。
- * @returns {Promise<boolean>} 有重放：頁面要重新載入
+ * @returns {Promise<false | 'placed' | 'partial'>} 有重放（partial＝還有設定沒放下）：頁面要重新載入
  */
 export async function finishWholeRestore({ store, storage, session }) {
   const pending = parseJson(await store.readWholeRestore())
   if (!pending?.id) return false
   const mark = parseJson(storage.getItem(MARK))
   if (mark?.id === pending.id) {
-    if (mark.cancelled) await store.writeWholeRestore(null)
-    else if (mark.left.length) placeLeft({ storage, session }, pending, mark)
+    if (mark.left.length) placeLeft({ storage, session }, pending, mark)
     else if (session?.getItem(MARK) !== pending.id) await store.writeWholeRestore(null)
     return false
   }
   // 放好之後又存過自動備份的，那份比較新。
   const latest = await store.readLatestBackup()
-  const content = parseJson(latest?.entries[MARK])?.id === pending.id ? sortBackup(latest.entries) : pending
+  const was = parseJson(latest?.entries[MARK])
+  let content = pending
+  if (was?.id === pending.id) {
+    content = sortBackup(latest.entries)
+    // 那時候還沒放下的，自動備份裡沒有，要從原本那份拿
+    for (const key of was.left.filter(belongs(content.index))) {
+      const value = combine(key, pending.settings[key], content.settings[key] ?? null)
+      if (value !== null) content.settings[key] = value
+    }
+  }
   // 從這裡到放完不能 await：他可能正在開新的一份。沒有記號，留在這台的就只是上次放到一半的，先拿掉再整份重放。
   for (const [key, value] of Object.entries({ ...pending.docs, ...pending.settings, [DOCUMENT_INDEX_KEY]: mergeIndex(null, pending.index) })) {
     if (storage.getItem(key) === value) storage.removeItem(key)
   }
   try {
-    place({ storage, session }, { ...content, id: pending.id }, { again: true })
+    return place({ storage, session }, { ...content, id: pending.id }, { again: true }).length ? 'partial' : 'placed'
   } catch (error) {
-    // 放不下：這台是空的，他可以再選一次備份檔。
-    await cancel(store, storage, pending.id)
+    // 放不下：他可以再選一次備份檔。
+    await store.writeWholeRestore(null)
     throw error
   }
-  return true
 }
 
-/** 上次放不下的設定，再試一次。 */
-function placeLeft({ storage, session }, { id, settings }, mark) {
-  const { docs, trash } = rowsIn(storage.getItem(DOCUMENT_INDEX_KEY))
-  const left = mark.left.filter(key => {
+/** 這個設定跟著的那份文件還在（不跟著文件的設定一律算）。 */
+function belongs({ docs, trash }) {
+  const ids = new Set([...docs, ...trash].map(({ id }) => id))
+  return key => {
     const docId = PER_DOCUMENT.exec(key)?.[1]
-    if (docId && ![...docs, ...trash].some(row => row.id === docId)) return false
+    return !docId || ids.has(docId)
+  }
+}
+
+/** 上次放不下的設定，再試一次；還是放不下的留著下次。 */
+function placeLeft({ storage, session }, { id, settings }, mark) {
+  let room = roomLeft(storage) - ROOM
+  const left = mark.left.filter(belongs(rowsIn(storage.getItem(DOCUMENT_INDEX_KEY)))).filter(key => {
     const mine = storage.getItem(key)
     const value = combine(key, settings[key], mine)
-    return value !== null && !putWithRoom(storage, key, value, mine)
+    if (value === null) return false
+    const more = value.length - (mine === null ? -key.length : mine.length)
+    if (VERSIONS.test(key) && more > room) return true
+    try { storage.setItem(key, value) } catch { return true }
+    room -= more
+    return false
   })
   storage.setItem(MARK, JSON.stringify({ ...mark, left }))
   rememberRun(session, id)
-}
-
-/** 放得下、而且放完還有餘裕才算；不然回到原本的樣子。 */
-function putWithRoom(storage, key, value, mine) {
-  try {
-    storage.setItem(key, value)
-    storage.setItem(ROOM_KEY, ' '.repeat(ROOM))
-    storage.removeItem(ROOM_KEY)
-    return true
-  } catch {
-    if (mine === null) storage.removeItem(key)
-    else storage.setItem(key, mine)
-    return false
-  }
 }
 
 /** 剛整份放回來、還沒跟雲端同步成功過：同步每成功一次就會換識別碼。 */
