@@ -10,6 +10,7 @@ from playwright.sync_api import sync_playwright
 
 sys.stdout.reconfigure(encoding='utf-8')
 OLD, NEW, PORT = sys.argv[1], sys.argv[2], int(sys.argv[3])
+BACK = sys.argv[4] if len(sys.argv) > 4 else OLD  # 退回時換上的樹；沒給就是原本的線上版
 BASE = f'http://127.0.0.1:{PORT}'
 failed = 0
 
@@ -162,7 +163,7 @@ with sync_playwright() as playwright:
           doc.root.children[1].richText = '<span style="background-color: #fff176;">收起來的</span>'
           store.saveDocument(doc); (await import('/js/editor/named-versions.mjs')).saveNamedVersion(doc, '上線前') }""", extra)
 
-    with Serve(OLD):
+    with Serve(BACK):
         check('真的退回線上版了', not page.goto(f'{BASE}/js/early-taps.js').ok)
         check('退回線上版：一張不少', cards(page) == listed, cards(page))
         back = tour(page, ids)

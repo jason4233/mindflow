@@ -582,6 +582,38 @@ def zero_width_into_empty(p, label):
     check(f'{label}_erased', p.saved('w') == '', repr(p.saved('w')))
 
 
+def zero_width_after_erase(p, label):
+    """丙版複審 5：空節點先按刪除鍵、再貼進含看不見字元的字；從哪一端刪、貼幾次、復原都不會少掉他貼的"""
+    put = (lambda text: p.page.keyboard.insert_text(text)) if p.kind == 'pc' else (lambda text: p.page.evaluate(PASTE, text))
+    for name, keys, text in (('end', ('End', 'Backspace'), 'A\u200bB'), ('home', ('Home', 'Delete'), '\u200b'), ('both', ('End', 'Backspace', 'Home', 'Delete'), '\u200bA\u200b')):
+        reload_with(p, TAILED)
+        p.edit('w')
+        for key in keys:
+            p.page.keyboard.press(key)
+        put(text)
+        p.wait(1200)
+        live = p.saved('w')
+        p.page.keyboard.press('Enter')
+        check(f'{label}_{name}', live == p.saved('w') == text, (repr(live), repr(p.saved('w'))))
+    # 沒打字就離開、打了按 Esc：還是空的，再點進去打也正常
+    reload_with(p, TAILED)
+    for leave in ('Enter', 'Escape'):
+        p.edit('w')
+        if leave == 'Escape':
+            p.page.keyboard.insert_text('不要了')
+        p.page.keyboard.press(leave)
+        p.wait(900)
+        shown = p.page.evaluate("s => document.querySelector(s + ' .mind-node__text').textContent", p.q('w'))
+        check(f'{label}_leave_{leave}', p.saved('w') == '' and shown == '\u200b', (repr(p.saved('w')), repr(shown)))
+    p.edit('w')
+    p.page.keyboard.insert_text('好')
+    p.page.keyboard.press('Enter')
+    check(f'{label}_again', p.saved('w') == '好', repr(p.saved('w')))
+    p.page.keyboard.press('Control+z')
+    p.wait(300)
+    check(f'{label}_undo', p.saved('w') == '', repr(p.saved('w')))
+
+
 def history_write_fails(p, label):
     """丙版複審 12：內容寫好了、只有版本紀錄沒寫成，不能說成還沒存好，也不能把他關在編輯器裡"""
     p.page.evaluate("""() => { const set = Storage.prototype.setItem
@@ -652,7 +684,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 

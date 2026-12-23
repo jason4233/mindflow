@@ -8,12 +8,9 @@ import { restoreFromScreen } from './whole-restore.mjs'
 /** 剛從手機備份自動還原並重新載入時，或自動還原失敗時，提示一次。 */
 export function showRestoredNoticeIfNeeded({ windowRef = globalThis.window, documentRef = globalThis.document } = {}) {
   let message
-  const restored = consumeRestoredNotice(windowRef)
-  const failed = restored ? null : consumeRestoreFailedNotice(windowRef)
-  if (restored === true) {
+  const failed = consumeRestoredNotice(windowRef) ? null : consumeRestoreFailedNotice(windowRef)
+  if (failed === null) {
     message = '本機資料不見了，已自動從手機備份還原。'
-  } else if (restored) {
-    message = `上次把備份放回來，還沒存完 App 就關掉了；剛剛已經接著放好。${restored === 'partial' ? '手機空間不夠，還有一些版本紀錄或設定沒放下，清出空間後重開 App 會自己補上。' : ''}`
   } else if (failed) {
     const undo = failed === 'partial'
       ? '撤回沒有完全成功，首頁可能只出現部分文件。'
