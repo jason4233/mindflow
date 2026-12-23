@@ -56,8 +56,33 @@ try:
                 if not ok:
                     failed.append(way + name)
                 context.close()
+        # 首頁正在改檔名：不換頁、字還在；沒通過的檔不會把首頁鎖住；開始匯入之後打的字不收
+        GOOD = doc('good')
+        page = browser.new_page()
+        page.goto(f'http://127.0.0.1:{port}/index.html')
+        page.wait_for_selector('[data-dashboard-import]', state='attached'); page.wait_for_timeout(300)
+        page.evaluate('([n, t]) => window.__mindflowOpenFile({ name: n, text: t })', ['第一份.mindflow', doc('第一份')])
+        page.wait_for_url('**/editor.html*'); page.wait_for_timeout(500)
+        page.goto(f'http://127.0.0.1:{port}/index.html'); page.wait_for_selector('.document-title-button')
+        opened = '([n, t]) => window.__mindflowOpenFile({ name: n, text: t })'
+        page.locator('.document-title-button').first.press('F2'); page.keyboard.insert_text('週四企劃123')
+        answer = page.evaluate(opened, ['別的.mindflow', GOOD])
+        kept = page.locator('.inline-rename').input_value()
+        page.keyboard.press('Enter'); page.wait_for_timeout(300)
+        page.evaluate(opened, ['壞掉.mindflow', '{'])
+        page.locator('.document-title-button').first.press('F2'); page.wait_for_timeout(100)
+        free = page.locator('.inline-rename').count(); page.keyboard.press('Escape')
+        # 匯入開始的同一刻按 F2 打字：進不去
+        late = page.evaluate("""async ([n, t]) => { const button = document.querySelector('.document-title-button'); button.focus()
+          const work = window.__mindflowOpenFile({ name: n, text: t }); const held = document.body.inert && document.activeElement !== button; await work; return held }""", ['好的.mindflow', GOOD])
+        page.wait_for_url('**/editor.html*')
+        checks = {'改檔名時不換頁': answer['ok'] is False and '還沒弄完' in answer['message'] and kept == '週四企劃123', '壞檔之後首頁照常能用': free == 1, '匯入開始就不收字': late}
+        for name, ok in checks.items():
+            print('綠' if ok else '紅', name, '' if ok else (answer, kept, free, late), flush=True)
+            if not ok:
+                failed.append(name)
         browser.close()
 finally:
     server.terminate(); server.wait(10); print('server closed', server.pid)
-print(f'失敗 {len(failed)}/{len(FILES) * 3}')
+print(f'失敗 {len(failed)}/{len(FILES) * 3 + 3}')
 sys.exit(1 if failed else 0)

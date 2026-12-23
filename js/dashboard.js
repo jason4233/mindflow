@@ -742,8 +742,15 @@ function initializeImportEntry() {
   }
   // 電腦版雙擊 .mindflow 檔：主程式讀好內容交進來，跟手動匯入走同一條路
   window.__mindflowOpenFile = async ({ name, text }) => {
+    if (document.querySelector('dialog[open], .inline-rename')) return { ok: false, message: `「${name}」先沒有打開：首頁有東西還沒弄完。先按完或關掉，再雙擊一次。` }
+    // 匯入完就換頁，從這裡開始打的字留不住，先不收
+    document.body.inert = true
+    document.activeElement?.blur()
+    window.addEventListener('pagehide', () => { document.body.inert = false }, { once: true })
     const message = await importFile(new File([text], name))
-    return message ? { ok: false, message } : { ok: true }
+    if (!message) return { ok: true }
+    document.body.inert = false
+    return { ok: false, message }
   }
   input.addEventListener('change', () => {
     const file = input.files?.[0]

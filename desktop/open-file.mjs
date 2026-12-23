@@ -16,9 +16,9 @@ const FLUSH_SCRIPT = `window.__mindflowFlushLocal
   ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } })
   : { ok: !document.querySelector('.mind-node') }`
 
-// 換頁會清掉還沒按確定的字（插入連結、公式、取代為、版本名稱…）。正在看圖、或首頁有東西開著，就先問他；
+// 換頁會清掉還沒按確定的字（插入連結、公式、取代為、版本名稱…）。不在首頁、或首頁有東西開著，就先問他；
 // 不去猜哪一格有字：那種格子一直會變多，漏掉一個就是字不見。看不出來也問。
-const BUSY_SCRIPT = `Boolean(document.querySelector('.mind-node, dialog[open], .inline-rename'))`
+const HOME_BUSY_SCRIPT = `Boolean(document.querySelector('dialog[open], .inline-rename'))`
 
 /** argv 第一個是執行檔本身；開關（-- 開頭）和其他東西一律不理。 */
 export function mindflowFileFromArgv(argv, cwd = process.cwd()) {
@@ -45,16 +45,13 @@ export async function readMindflowFile(path, { maxBytes = MAX_OPEN_BYTES } = {})
   }
 }
 
-/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好；頁面已經當掉就沒有東西可以等。 */
-async function pageStored(window, timeoutMs) {
-  if (window.webContents.isCrashed?.()) return true
+/** 問頁面一件事；太久沒回、出錯，都當成 fallback。 */
+async function askPage(window, script, timeoutMs, fallback) {
   let timer
-  const timeout = new Promise(done => { timer = setTimeout(() => done(false), timeoutMs) })
-  const flush = window.webContents.executeJavaScript(FLUSH_SCRIPT, true).then(
-    result => result?.ok === true,
-    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return false }
-  )
-  return Promise.race([flush, timeout]).finally(() => clearTimeout(timer))
+  const timeout = new Promise(done => { timer = setTimeout(() => done(fallback), timeoutMs) })
+  const reply = window.webContents.executeJavaScript(script, true)
+    .catch(error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return fallback })
+  return Promise.race([reply, timeout]).finally(() => clearTimeout(timer))
 }
 
 function waitForLoad(contents) {
@@ -78,7 +75,7 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
   async function ask(window, name) {
     const { response } = await dialog.showMessageBox(window, {
       type: 'question', title: 'MindFlow', message: `要打開「${name}」嗎？`,
-      detail: '已經打好的會先存好。開著的小視窗、還沒按確定的字不會留下來。',
+      detail: '打到一半的字，存得進去的會直接存（例如節點、備註），其他的不會留下來（例如小視窗裡的）。想先弄完，就按「先不要」。',
       buttons: ['打開', '先不要'], defaultId: 0, cancelId: 1, noLink: true
     })
     return response === 0
@@ -89,13 +86,19 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
     if (!window || window.isDestroyed()) return
     const file = await readMindflowFile(path)
     if (file.error) return void await tell(window, file.error)
-    const busy = window.webContents.isCrashed?.() ? false : await window.webContents.executeJavaScript(BUSY_SCRIPT, true).catch(() => true)
-    if (busy && !await ask(window, file.name)) return
-    // 目前開著的圖先存好（含打到一半的字）；存不好就留在原地
-    if (!await pageStored(window, timeoutMs)) {
+    // 每等一次，視窗都可能已經開始關
+    const closing = () => getWindow() !== window || window.isDestroyed()
+    // 頁面已經當掉就沒有東西可以等
+    const crashed = Boolean(window.webContents.isCrashed?.())
+    const away = window.webContents.getURL().split(/[?#]/u)[0] !== homeUrl
+    const busy = !crashed && (away || await askPage(window, HOME_BUSY_SCRIPT, timeoutMs, true))
+    if (closing() || (busy && !await ask(window, file.name)) || closing()) return
+    // 目前開著的圖先存好（含打到一半的字）；沒有明確說存好了，就留在原地
+    if (!crashed && (await askPage(window, FLUSH_SCRIPT, timeoutMs, null))?.ok !== true) {
       return void await tell(window, `「${file.name}」先沒有打開`, '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。')
     }
-    if (window.webContents.getURL().split(/[?#]/u)[0] !== homeUrl) await window.loadURL(homeUrl)
+    if (closing()) return
+    if (away || busy) await window.loadURL(homeUrl)
     const next = waitForLoad(window.webContents)
     const input = JSON.stringify(JSON.stringify({ name: file.name, text: file.text }))
     const result = await window.webContents
