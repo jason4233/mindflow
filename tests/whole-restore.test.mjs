@@ -125,7 +125,7 @@ test('入口關著：空的手機選備份檔，問的話、說的話、放進�
     const page = await phone.boot({ page: 'home', build })
     const said = await restoreFile(page, text)
     const docs = await page.docs()
-    seen[build] = { said, docs: await Promise.all(docs.map(async ({ id, title, where }) => [title, where, (await page.read(id)).root.children.map(node => node.text)])) }
+    seen[build] = { said, docs: (await Promise.all(docs.map(async ({ id, title, where }) => [title, where, (await page.read(id)).root.children.map(node => node.text)]))).sort(([one], [other]) => one.localeCompare(other)) }
   }
   assert.equal(seen.dev.docs.length, 4)
   assert.deepEqual(seen.dev, seen['195226ca'])
