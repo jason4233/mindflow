@@ -138,15 +138,15 @@ const MATRIX_CASES = [
     const selected = await h.selected()
     return h.expect(selected.length === 2 && selected.includes('a') && selected.includes('b'), `選取=${selected.join(',')}`)
   }),
-  matrix('Shift+↑', '單選', '選到視覺上方同級節點', async h => {
+  matrix('Shift+↑', '單選', '連同視覺上方同級節點一起選', async h => {
     await h.select('b')
     await h.press('Shift+ArrowUp')
-    return h.expect((await h.selected())[0] === 'a', `選取=${await h.selected()}`)
+    return h.expect([...await h.selected()].sort().join() === 'a,b', `選取=${await h.selected()}`)
   }),
-  matrix('Shift+↓', '單選', '選到視覺下方同級節點', async h => {
+  matrix('Shift+↓', '單選', '連同視覺下方同級節點一起選', async h => {
     await h.select('a')
     await h.press('Shift+ArrowDown')
-    return h.expect((await h.selected())[0] === 'b', `選取=${await h.selected()}`)
+    return h.expect([...await h.selected()].sort().join() === 'a,b', `選取=${await h.selected()}`)
   }),
   matrix('Ctrl+Alt+C / Ctrl+Alt+V', '單選', '把來源節點樣式貼到目標節點', async h => {
     await h.setNodeShape('a', 'diamond')

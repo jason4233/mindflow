@@ -14,7 +14,7 @@ import { STORE_EPOCH_KEY, assertSupportedDocument, newStoreEpoch } from './sync-
 /** { id: 哪一次放的, epoch: 放的時候換的本機識別碼, left: 放不下、還沒放好的設定 } */
 const MARK = 'mindflow.backup.wholeRestore'
 /** 跟著某一份文件的設定：那份文件後來刪掉了，就不要再補。 */
-const PER_DOCUMENT = /^mindflow\.(?:history|gamma|viewmode)\.(.+)$/u
+const PER_DOCUMENT = /^mindflow\.(?:history|named|gamma|viewmode)\.(.+)$/u
 
 /** 文件和目錄以外的設定；只跟這支手機有關的（更新提示、備份提示）不帶。同步的記號在讀備份檔時就拿掉了（backup-rules.mjs）。 */
 const isSetting = key => !/^mindflow\.(?:mobile|backup|journal)\./u.test(key) && key !== DOCUMENT_INDEX_KEY && !key.startsWith(DOCUMENT_KEY_PREFIX)

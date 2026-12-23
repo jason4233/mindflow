@@ -449,6 +449,44 @@ def interrupted(browser):
 
 
 CASES['同步換進來-打到一半繼續打'] = (interrupted, False, {})
+WHERE = """([words, id]) => Object.keys(localStorage).filter(key => localStorage.getItem(key).includes(words))
+  .map(key => key.endsWith(`.${id}`) ? key.replace(id, '這一張') : key.replace(/[.]doc_[^.]*$/u, '.另存的副本')).sort()"""
+
+
+def closed_after(leave):
+    """打到一半同步換進來、接著打完，然後關掉重開：前半段、後半段還找得到嗎，在哪裡（文件、歷史版本、衝突副本）。"""
+    def steps(browser):
+        page = browser.editor()
+        edit(page)
+        replace(page, WORDS[:9], 80)
+        page.evaluate(SYNC, {'id': DOC, 'text': '別台改的', 'gone': False})
+        page.keyboard.type(WORDS[9:], delay=80)
+        page.wait_for_timeout(1500)
+        leave(page)
+        page.goto(f'{lab.URL}/index.html')  # 真的離開這一頁，離開前的存檔會跑到
+        page.close()
+        page = browser.editor()
+        page.wait_for_timeout(800)
+        return {'重開後畫面上': page.inner_text('.mind-node[data-node-id="a"]').strip(), '前半段在哪': page.evaluate(WHERE, [WORDS[:9], DOC]), '後半段在哪': page.evaluate(WHERE, [WORDS[9:], DOC]),
+                '別台改的在哪': page.evaluate(WHERE, ['別台改的', DOC])}
+    return steps
+
+
+def undo_then_mine(page):
+    page.keyboard.press('Enter')
+    page.keyboard.press('Control+z')
+    page.wait_for_timeout(300)
+    mine(page)
+
+
+def mine(page):
+    page.click('button:has-text("以我為準覆蓋")')
+    page.wait_for_timeout(1500)
+
+
+CASES['同步換進來-打到一半-直接關掉重開'] = (closed_after(lambda page: None), False, {})
+CASES['同步換進來-打到一半-以我為準再重開'] = (closed_after(mine), False, {})
+CASES['同步換進來-打到一半-復原再以我為準'] = (closed_after(undo_then_mine), False, {})
 CASES['同步換進來-剛按 Esc'] = (synced(lambda page: (typed_and_saved(page), page.keyboard.press('Escape'))), False, {})
 CASES['同步刪掉這份-打字中'] = (synced(typed, gone=True), False, {})
 

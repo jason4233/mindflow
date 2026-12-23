@@ -366,13 +366,18 @@ test('還沒補上之前，他把那一份永久刪除了：那份的版本紀�
   const { text } = await oldPhone(world)
   const phone = world.device('新手機')
   let page = await home(phone)
-  phone.localStorageFails = quota('mindflow.history.')
-  assert.match(await restoreFile(page, text), WHOLE)
+  // 自己取名的版本也是跟著那一份走的
+  const backup = JSON.parse(text)
+  backup.entries['mindflow.named.a'] = JSON.stringify([{ id: 'named-1', name: '定稿' }])
+  const isFull = [quota('mindflow.history.'), quota('mindflow.named.')]
+  phone.localStorageFails = (...args) => isFull.map(fail => fail(...args)).find(Boolean) ?? null
+  assert.match(await restoreFile(page, JSON.stringify(backup)), WHOLE)
   await page.deleteForever('a')
   phone.localStorageFails = null
   await phone.quit()
   page = await home(phone)
   assert.equal(stored(page, 'mindflow.history.a'), null)
+  assert.equal(stored(page, 'mindflow.named.a'), null)
   assert.equal(stored(page, 'mindflow.theme.default'), 'custom-1')
 })
 
