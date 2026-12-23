@@ -602,7 +602,8 @@ async function reconcileAttempt({ cfg, state, storage, client, syncNow, pushedTh
     : emptyManifest()
   const base = trustedBase(state, entries)
   // 剛從備份整份放回來、第一次接同步：備份之後在別台永久刪除過的，只做聯集會讓它悄悄回到每一台的清單；放在回收筒，要的話還救得回來。
-  if (!base && isFreshWholeRestore(entries)) {
+  // 這台本來就接著同步的不算（baseManifest 還在）：那是他自己刪光、後悔了才放回來的，要留在清單。
+  if (!state.baseManifest && isFreshWholeRestore(entries)) {
     for (const [id, purgedAt] of Object.entries(remoteManifest.tombstones ?? {})) {
       const document = localState.docs[id]
       if (document?.state === 'active' && Date.parse(document.updatedAt) <= Date.parse(purgedAt)) {

@@ -764,3 +764,22 @@ test('整份放回之後沒存完就被關掉、重開接著放好：不能說�
   assertSame(page, entries)
   assert.equal(said(page), '上次把備份放回來，還沒存完 App 就關掉了；剛剛已經接著放好。')
 })
+
+test('接著同步的手機自己把圖刪光、後悔了再從備份放回：同步之後留在清單，兩台都是', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const page = await home(world.device('手機'))
+  const desk = await home(world.device('電腦'))
+  await page.create('合約', ['甲'], { id: 'a' })
+  await page.create('週會', ['乙'], { id: 'b' })
+  for (const each of [page, desk]) { await each.configure(); await each.sync() }
+  const { text } = await exported(page)
+  world.tick(60_000)
+  await page.deleteForever('a')
+  await page.deleteForever('b')
+  for (const each of [page, desk]) await each.sync()
+  assert.deepEqual(await listed(desk), [])
+  world.tick(60_000)
+  assert.match(await restoreFile(page, text), WHOLE)
+  for (const each of [page, desk, page]) await each.sync()
+  for (const each of [page, desk]) assert.deepEqual((await each.docs()).map(({ id, where }) => [id, where]), [['a', '清單'], ['b', '清單']])
+})
