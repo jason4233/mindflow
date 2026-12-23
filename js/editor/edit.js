@@ -41,6 +41,7 @@ export class EditController {
         // Windows 選詞會連後面的空格一起選，打字只該換掉那個詞
         const selection = window.getSelection()
         if (/\S\s+$/u.test(String(selection))) for (let n = String(selection).length - String(selection).trimEnd().length; n > 0; n -= 1) selection.modify('extend', 'backward', 'character')
+        this.keepSoFar()
         return
       }
       event.preventDefault()
@@ -219,6 +220,16 @@ export class EditController {
     this.showToolbar(nodeElement)
     this.attachSessionListeners()
     return true
+  }
+
+  // 打字中點兩下：到這裡為止打的先收下，再接著打（存檔的時間、按 Esc 會退到哪裡，都從這裡重新算），選到的詞照樣選著。
+  keepSoFar() {
+    const { id, textElement, touched, pendingStyle, pendingMetadata } = this.session
+    if (!touched && !Object.keys({ ...pendingStyle, ...pendingMetadata }).length) return
+    const picked = selectedLetters(textElement)
+    if (!this.start(id) || !picked) return
+    selectLetters(this.session.textElement, picked)
+    this.captureRange()
   }
 
   // 鍵盤進編輯（空白鍵、T 鈕）：保留原文，游標放最後。雙擊仍走 start()＝全選。
@@ -557,6 +568,41 @@ function fontSizeCommandValue(size) {
 
 function commandSizeToPixels(value) {
   return `${({ 1: 10, 2: 12, 3: 14, 4: 18, 5: 24, 6: 32, 7: 48 })[Number(value)] || 14}px`
+}
+
+// 選到第幾個字到第幾個字。換行和看不見的字元不算：收下再畫出來，那兩種的寫法會變。
+const countLetters = text => text.replace(/[\n\u200b]/gu, '').length
+
+function selectedLetters(element) {
+  const selection = window.getSelection()
+  if (!selection.rangeCount || !element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return null
+  const range = selection.getRangeAt(0)
+  const before = document.createRange()
+  before.selectNodeContents(element)
+  before.setEnd(range.startContainer, range.startOffset)
+  const from = countLetters(before.toString())
+  return { from, to: from + countLetters(range.toString()) }
+}
+
+function selectLetters(element, { from, to }) {
+  const range = document.createRange()
+  range.selectNodeContents(element)
+  range.collapse(false)
+  const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
+  let seen = 0
+  let started = false
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    for (let offset = 0; offset < node.data.length; offset += 1) {
+      if (!countLetters(node.data[offset])) continue
+      if (!started && seen === from) { range.setStart(node, offset); started = true }
+      seen += 1
+      if (started && seen === to) range.setEnd(node, offset + 1)
+    }
+  }
+  if (from === to && started) range.collapse(true)
+  const selection = window.getSelection()
+  selection.removeAllRanges()
+  selection.addRange(range)
 }
 
 function placeCaret(element, selectAll) {

@@ -673,7 +673,7 @@ def undone_then_enter(p, label):
         whole = p.saved('b')
         p.edit('b')
         p.page.keyboard.press('End')
-        p.page.clock.pause_at(p.page.evaluate('Date.now()') + 1000)
+        p.page.clock.pause_at(p.page.evaluate('Date.now()') / 1000 + 1)
         p.page.keyboard.press('Backspace')
         p.page.clock.run_for(1000)
         check(f'{label}_{gap}_shorter_saved', p.saved('b') == whole[:-1], repr(p.saved('b')))
@@ -682,6 +682,56 @@ def undone_then_enter(p, label):
         p.page.keyboard.press('Enter')
         p.page.clock.run_for(810 - gap)
         check(f'{label}_{gap}_whole_saved', p.saved('b') == whole, repr(p.saved('b')))
+        p.page.clock.resume()
+
+
+def enter_does_not_push_back(p, label):
+    """拆開版外審 2-1：補回來的字已經存好了才按 Enter，不能多排一次存檔、把下一段字往後推"""
+    p.page.clock.install()
+    reload_with(p, TAILED)
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.clock.pause_at(p.page.evaluate('Date.now()') / 1000 + 1)
+    p.page.keyboard.press('Backspace')
+    p.page.clock.run_for(1000)
+    p.page.keyboard.insert_text('乙')
+    p.page.clock.run_for(1000)
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(600)
+    p.page.evaluate("() => { const t = document.querySelector('#document-title'); t.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, '新的檔名'); t.blur() }")
+    p.page.clock.run_for(100)
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.clock.run_for(200)
+    p.page.keyboard.insert_text('丙')
+    p.page.clock.run_for(300)
+    check(f'{label}_next_words_saved', p.saved('b') == '乙丙', repr(p.saved('b')))
+
+
+def double_click_keeps(p, label):
+    """拆開版外審 2-2：打字中點兩下，之前打的先收下。接著打的照線上版的時間存；按 Esc 只退到點兩下的那一刻；選到的詞還選著"""
+    p.page.clock.install()
+    for how in ('type', 'esc'):
+        reload_with(p, TAILED)
+        first = p.saved('b')
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.clock.pause_at(p.page.evaluate('Date.now()') / 1000 + 1)
+        p.page.keyboard.insert_text(' beta\ngamma')
+        p.page.clock.run_for(1000)
+        x, y = p.page.evaluate("""() => { const t = [...document.querySelectorAll('.is-editing .mind-node__text')].flatMap(e => { const w = document.createTreeWalker(e, 4), all = []; for (let n; (n = w.nextNode());) all.push(n); return all })
+          const node = t.find(n => n.data.includes('beta')); const r = document.createRange(); const at = node.data.indexOf('beta'); r.setStart(node, at); r.setEnd(node, at + 4); const b = r.getBoundingClientRect(); return [b.x + b.width / 2, b.y + b.height / 2] }""")
+        p.page.mouse.dblclick(x, y)
+        check(f'{label}_{how}_word_selected', p.page.evaluate("getSelection().toString()") == 'beta', repr(p.page.evaluate("getSelection().toString()")))
+        p.page.clock.run_for(200)
+        if how == 'type':
+            p.page.keyboard.insert_text('BETA')
+            p.page.clock.run_for(310)
+            check(f'{label}_typed_saved', p.saved('b') == first + ' BETA\ngamma', repr(p.saved('b')))
+        else:
+            p.page.keyboard.press('Escape')
+            p.page.clock.run_for(1500)
+            check(f'{label}_esc_keeps', p.saved('b') == first + ' beta\ngamma', repr(p.saved('b')))
         p.page.clock.resume()
 
 
@@ -704,7 +754,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(undone_then_enter, ('pc', 'phone')), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
