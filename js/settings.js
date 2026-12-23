@@ -11,6 +11,7 @@ import { mountMobileBackupSection, mountMobileUpdateSection, scanPairingCode, sh
 import { decodePairingPayload, isPairingPayload } from './pairing.mjs'
 import { startUpdateCheck } from './mobile-update.mjs'
 import { importDocumentCopy } from './store.js'
+import { finishWholeRestore } from './whole-restore.mjs'
 
 const STATUS_COPY = {
   disabled: { label: '同步未啟用', tone: 'muted' },
@@ -514,7 +515,7 @@ if (typeof globalThis.window !== 'undefined' && detectSyncEnvironment(globalThis
 
 // settings.js 也由 editor 入口匯入；在 UI 尚未開啟前先啟動，才能保證 app 開啟即 pull。
 if (typeof globalThis.window !== 'undefined' && detectSyncEnvironment(globalThis.window) === 'capacitor') {
-  mobileBackups = startMobileBackups({ windowRef: globalThis.window, importCopy: importDocumentCopy })
+  mobileBackups = startMobileBackups({ windowRef: globalThis.window, importCopy: importDocumentCopy, finishPending: finishWholeRestore })
   void mobileBackups?.ready.then(() => showRestoredNoticeIfNeeded())
   resolveSyncEnvironment(globalThis.window)
   // 首頁才有放提示的位置；編輯器裡只更新節流紀錄。

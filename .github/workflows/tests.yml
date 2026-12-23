@@ -24,6 +24,9 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
+        with:
+          # 兩版對照的測試要拿得到以前幾版的原始碼。
+          fetch-depth: 0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
