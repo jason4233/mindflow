@@ -26,9 +26,11 @@ export function isBalancedParent(doc, parent) {
 
 export class CommandManager {
   // beforeChange：任何改文件的動作開始之前（例：打到一半的字要先收下，復原順序才對）
-  constructor({ limit = 100, onChange = () => {}, beforeChange = () => {} } = {}) {
+  // onNothing：動作跑完、文件沒有變（沒得復原、改成一樣的）
+  constructor({ limit = 100, onChange = () => {}, beforeChange = () => {}, onNothing = () => {} } = {}) {
     this.limit = limit
     this.beforeChange = beforeChange
+    this.onNothing = onNothing
     this.onChange = onChange
     this.undoStack = []
     this.redoStack = []
@@ -41,7 +43,7 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const changed = command.do()
-    if (changed === false) return false
+    if (changed === false) return this.nothing()
     this.undoStack.push(command)
     if (this.undoStack.length > this.limit) this.undoStack.shift()
     // 新分支一旦產生，舊 redo 歷史已不再能套用到目前狀態。
@@ -59,7 +61,7 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const command = this.undoStack.pop()
-    if (!command) return false
+    if (!command) return this.nothing()
     command.undo()
     this.redoStack.push(command)
     this.notifyChange('undo', command)
@@ -70,15 +72,20 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const command = this.redoStack.pop()
-    if (!command) return false
+    if (!command) return this.nothing()
     const changed = command.do()
     if (changed === false) {
       this.redoStack.push(command)
-      return false
+      return this.nothing()
     }
     this.undoStack.push(command)
     this.notifyChange('redo', command)
     return true
+  }
+
+  nothing() {
+    this.onNothing()
+    return false
   }
 
   clear() {

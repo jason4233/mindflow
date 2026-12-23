@@ -198,6 +198,7 @@ export function initializeRelations(ctx) {
       input.remove()
       // 開了沒改就離開：原文的換行不能被換成空格
       if (commit && input.value !== initial && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
+      else if (commit) ctx.saveSoon()
     }
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); finish(true) }

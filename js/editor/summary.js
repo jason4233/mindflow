@@ -191,6 +191,7 @@ export function initializeSummaries(ctx) {
       input.remove()
       // 開了沒改就離開：原文的換行不能被換成空格
       if (commit && input.value !== initial && value !== summary.text) ctx.manager.execute(updateSummaryCommand(ctx.doc, id, { text: value }, '編輯概要文字'))
+      else if (commit) ctx.saveSoon()
     }
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); finish(true) }

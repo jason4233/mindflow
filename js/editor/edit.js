@@ -19,13 +19,14 @@ export function shouldCommitBeforeGlobalAction(action) {
 }
 
 export class EditController {
-  constructor({ nodesLayer, onCommit, onLiveChange = null, onSessionEnd = null }) {
+  constructor({ nodesLayer, onCommit, onLiveChange = null, onUnchanged = null, onSessionEnd = null }) {
     this.onSessionStart = null
     this.nodesLayer = nodesLayer
     this.onCommit = onCommit
     // 輸入時通知外層排存檔：改成「存檔不結束編輯」之後，
     // 若沒有這條通知，使用者可以一直打字但只有第一次快照被存下來。
     this.onLiveChange = onLiveChange
+    this.onUnchanged = onUnchanged
     this.onSessionEnd = onSessionEnd
     this.session = null
     this.toolbar = document.querySelector('#text-toolbar')
@@ -224,11 +225,10 @@ export class EditController {
 
   // 打字中點兩下：到這裡為止打的先收下，再接著打（存檔的時間、按 Esc 會退到哪裡，都從這裡重新算），選到的詞照樣選著。
   keepSoFar() {
-    const { id, textElement, touched, pendingStyle, pendingMetadata } = this.session
-    if (!touched && !Object.keys({ ...pendingStyle, ...pendingMetadata }).length) return
+    const { id, textElement } = this.session
     const picked = selectedLetters(textElement)
-    if (!this.start(id) || !picked) return
-    selectLetters(this.session.textElement, picked)
+    if (!this.start(id)) return
+    if (!picked || !selectLetters(this.session.textElement, picked)) placeCaret(this.session.textElement, false)
     this.captureRange()
   }
 
@@ -248,7 +248,14 @@ export class EditController {
   takePadOff() {
     if (!this.session.padded) return
     this.session.textElement.textContent = ''
-    Object.assign(this.session, { padded: false, originalHtml: '' })
+    Object.assign(this.session, { padded: false, originalHtml: '', hadPad: true })
+  }
+
+  // 空的一格裡按刪除、設粗體：墊的那個拿掉之前也算一次輸入、會開始計時存檔，照舊
+  countEmptyInput(erased = false) {
+    if (!this.session?.hadPad || this.session.textElement.textContent) return
+    if (erased) this.session.hadPad = false
+    this.onLiveChange?.()
   }
 
   handleEditingKeydown(event) {
@@ -256,6 +263,7 @@ export class EditController {
       event.stopPropagation()
       return
     }
+    if (event.key === 'Backspace' || event.key === 'Delete') this.countEmptyInput(true)
     const shortcut = findShortcutBinding(event)
     // 這些 action 會重繪節點層；先結束編輯，避免 renderAll 拔掉 contenteditable
     // 後留下 detached session，造成文字延遲回寫與鍵盤失效。
@@ -298,10 +306,8 @@ export class EditController {
     const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
     // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
     if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
-      const { touched } = this.session
       this.cleanup()
-      // 打了又改回原樣：中途存過的那份要蓋回來
-      if (touched) this.onLiveChange?.({ settled: true })
+      this.onUnchanged?.()
       return true
     }
     const next = normalizeEditableText(readText(textElement))
@@ -322,6 +328,7 @@ export class EditController {
     })
     // 保留舊注入點供獨立使用 EditController 的呼叫端；主編輯器由 batch action 接管。
     if (committed === false && !stepped && next !== original && typeof this.onCommit === 'function') this.onCommit(id, next)
+    else if (committed === false && !stepped) this.onUnchanged?.()
     return true
   }
 
@@ -429,6 +436,7 @@ export class EditController {
     if (!this.session) return false
     this.restoreRange()
     document.execCommand(command, false)
+    this.countEmptyInput()
     this.captureRange()
     this.updateToolbarState()
     this.refocus()
@@ -571,38 +579,41 @@ function commandSizeToPixels(value) {
 }
 
 // 選到第幾個字到第幾個字。換行和看不見的字元不算：收下再畫出來，那兩種的寫法會變。
-const countLetters = text => text.replace(/[\n\u200b]/gu, '').length
+const letters = text => text.replace(/[\n\u200b]/gu, '')
 
 function selectedLetters(element) {
   const selection = window.getSelection()
   if (!selection.rangeCount || !element.contains(selection.anchorNode) || !element.contains(selection.focusNode)) return null
   const range = selection.getRangeAt(0)
-  const before = document.createRange()
-  before.selectNodeContents(element)
-  before.setEnd(range.startContainer, range.startOffset)
-  const from = countLetters(before.toString())
-  return { from, to: from + countLetters(range.toString()) }
+  const around = edge => {
+    const side = document.createRange()
+    side.selectNodeContents(element)
+    if (edge === 'before') side.setEnd(range.startContainer, range.startOffset)
+    else side.setStart(range.endContainer, range.endOffset)
+    return letters(side.toString()).length
+  }
+  return { before: around('before'), after: around('after'), text: letters(range.toString()) }
 }
 
-function selectLetters(element, { from, to }) {
-  const range = document.createRange()
-  range.selectNodeContents(element)
-  range.collapse(false)
+// 從頭數到那裡；前面有剛畫成公式的，字數對不上，就從尾巴往回數。兩邊都對不上回 false（游標放最後）。
+function selectLetters(element, { before, after, text }) {
+  const spots = []
   const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT)
-  let seen = 0
-  let started = false
   for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-    for (let offset = 0; offset < node.data.length; offset += 1) {
-      if (!countLetters(node.data[offset])) continue
-      if (!started && seen === from) { range.setStart(node, offset); started = true }
-      seen += 1
-      if (started && seen === to) range.setEnd(node, offset + 1)
-    }
+    for (let offset = 0; offset < node.data.length; offset += 1) if (letters(node.data[offset])) spots.push([node, offset])
   }
-  if (from === to && started) range.collapse(true)
+  const start = [before, spots.length - after - text.length].find(at => at >= 0 && spots.slice(at, at + text.length).map(([node, offset]) => node.data[offset]).join('') === text)
+  const range = document.createRange()
+  if (start === undefined || (!text && !spots[start - 1])) return false
+  // 點在空白的地方只有游標：放回同一個字後面
+  const [last, offset] = spots[start + text.length - 1]
+  if (text) range.setStart(...spots[start])
+  else range.setStart(last, offset + 1)
+  range.setEnd(last, offset + 1)
   const selection = window.getSelection()
   selection.removeAllRanges()
   selection.addRange(range)
+  return true
 }
 
 function placeCaret(element, selectAll) {

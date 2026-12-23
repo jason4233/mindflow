@@ -344,8 +344,7 @@ def esc_with_panels(p, label):
 
 
 def replace_word(p, label):
-    """11：打字中雙擊選詞後打字只換那個詞；Esc 整段退回"""
-    before = p.saved('b')
+    """11：打字中雙擊選詞後打字只換那個詞；Esc 退回點兩下的那一刻"""
     p.edit('b')
     p.page.keyboard.insert_text('alpha beta gamma')
     p.wait(900)
@@ -358,7 +357,7 @@ def replace_word(p, label):
     check(f'{label}_only_word_replaced', text.replace('\xa0', ' ').split() == ['alpha', 'ZZ', 'gamma'], repr(text))
     p.page.keyboard.press('Escape')
     p.wait(900)
-    check(f'{label}_esc_restores_all', p.saved('b') == before, repr(p.saved('b')))
+    check(f'{label}_esc_restores_all', p.saved('b') == 'alpha beta gamma', repr(p.saved('b')))
 
 
 def untouched(p, label):
@@ -685,27 +684,79 @@ def undone_then_enter(p, label):
         p.page.clock.resume()
 
 
-def enter_does_not_push_back(p, label):
-    """拆開版外審 2-1：補回來的字已經存好了才按 Enter，不能多排一次存檔、把下一段字往後推"""
+def paused(p, script=TAILED):
+    """假時鐘停住：之後每一步相隔幾毫秒都照考題寫的"""
     p.page.clock.install()
-    reload_with(p, TAILED)
-    p.edit('b')
-    p.page.keyboard.press('End')
-    p.page.clock.pause_at(p.page.evaluate('Date.now()') / 1000 + 1)
-    p.page.keyboard.press('Backspace')
-    p.page.clock.run_for(1000)
-    p.page.keyboard.insert_text('乙')
-    p.page.clock.run_for(1000)
-    p.page.keyboard.press('Enter')
-    p.page.clock.run_for(600)
-    p.page.evaluate("() => { const t = document.querySelector('#document-title'); t.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, '新的檔名'); t.blur() }")
-    p.page.clock.run_for(100)
-    p.edit('b')
-    p.page.keyboard.press('End')
-    p.page.clock.run_for(200)
-    p.page.keyboard.insert_text('丙')
-    p.page.clock.run_for(300)
-    check(f'{label}_next_words_saved', p.saved('b') == '乙丙', repr(p.saved('b')))
+    reload_with(p, script)
+    p.page.clock.pause_at(p.page.evaluate('Date.now()') / 1000 + 5)
+    p.page.clock.run_for(5000)
+
+
+def enter_does_not_push_back(p, label):
+    """拆開版外審 2-1、3-1：補回來的字存好了（或空間滿、沒存成）才按 Enter，補存的那一次不能把下一段字往後推"""
+    for name in ('saved', 'full'):
+        paused(p)
+        first = p.saved('b')
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.keyboard.press('Backspace')
+        p.page.clock.run_for(1000)
+        p.page.keyboard.insert_text(first[-1])
+        if name == 'full':
+            p.page.evaluate("""() => { const set = Storage.prototype.setItem; window.__full = true
+              Storage.prototype.setItem = function (k, v) { if (window.__full) throw new DOMException('full', 'QuotaExceededError'); return set.call(this, k, v) } }""")
+        p.page.clock.run_for(1000)
+        p.page.keyboard.press('Enter')
+        p.page.clock.run_for(500)
+        p.page.evaluate("() => { window.__full = false }")
+        p.page.clock.run_for(100)
+        p.page.evaluate("n => { const t = document.querySelector('#document-title'); t.focus(); document.execCommand('selectAll'); document.execCommand('insertText', false, n); t.blur() }", f'新的檔名 {name}')
+        p.page.clock.run_for(100)
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.clock.run_for(200)
+        p.page.keyboard.insert_text('丙')
+        p.page.clock.run_for(300)
+        check(f'{label}_{name}_next_words_saved', p.saved('b') == first + '丙', repr(p.saved('b')))
+        p.page.clock.resume()
+
+
+def unchanged_does_not_delay(p, label):
+    """拆開版外審 3-3：打開空的、結尾有換行的、概要、關聯線，沒改就離開，0.2 秒後在別格打的字，照線上版的時間存到"""
+    for name, target in (('empty', p.q('w')), ('newline', p.q('a2')), ('summary', '[data-summary-node="s2"]'), ('relation', '[data-relation-label="r1"]')):
+        paused(p, RELATE)
+        p.dblclick_event(target)
+        p.page.keyboard.press('Enter')
+        p.page.clock.run_for(200)
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.clock.run_for(150)
+        p.page.keyboard.insert_text(f'XYZ{name}')
+        p.page.clock.run_for(200)
+        check(f'{label}_{name}_next_words_saved', (p.saved('b') or '').endswith(f'XYZ{name}'), repr(p.saved('b')))
+        p.page.clock.resume()
+
+
+def double_click_after_first_key(p, label):
+    """拆開版外審 3-2：選好幾個、直接打字進去的第一個字，點兩下再按 Esc 也要留著；點兩下之後打的照線上版的時間存"""
+    for how in ('esc', 'type'):
+        paused(p)
+        p.page.locator(p.q('b')).click()
+        p.page.keyboard.press('Control+a')
+        p.page.keyboard.press('B')
+        node_id = p.page.evaluate("() => document.querySelector('.mind-node.is-editing').dataset.nodeId")
+        at = p.box(p.q(node_id) + ' .mind-node__text')
+        p.page.mouse.dblclick(at['x'] + 5, at['y'] + at['height'] / 2)
+        find = "id => { const d = JSON.parse(localStorage.getItem('mindflow.doc.doc')); const f = n => n.id === id ? n : n.children.map(f).find(Boolean); return f(d.root).text }"
+        if how == 'esc':
+            p.page.keyboard.press('Escape')
+            p.page.clock.run_for(2000)
+            check(f'{label}_esc_keeps_first_key', p.page.evaluate(find, node_id) == 'B', repr(p.page.evaluate(find, node_id)))
+        else:
+            p.page.keyboard.insert_text('C')
+            p.page.clock.run_for(500)
+            check(f'{label}_typed_saved', p.page.evaluate(find, node_id) == 'C', repr(p.page.evaluate(find, node_id)))
+        p.page.clock.resume()
 
 
 def double_click_keeps(p, label):
@@ -754,7 +805,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
