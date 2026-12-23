@@ -26,14 +26,13 @@ export function isBalancedParent(doc, parent) {
 
 export class CommandManager {
   // beforeChange：任何改文件的動作開始之前（例：打到一半的字要先收下，復原順序才對）
-  // onNothing：動作跑完、文件沒有變（沒得復原、改成一樣的）
-  constructor({ limit = 100, onChange = () => {}, beforeChange = () => {}, onNothing = () => {} } = {}) {
+  constructor({ limit = 100, onChange = () => {}, beforeChange = () => {} } = {}) {
     this.limit = limit
     this.beforeChange = beforeChange
-    this.onNothing = onNothing
     this.onChange = onChange
     this.undoStack = []
     this.redoStack = []
+    this.touches = { seen: new Map(), undo: [], redo: [] }
     // 只能看的時候（演示）回 true：所有修改、復原、重做一律不做，不必每顆鍵、每個面板各擋一次
     this.isLocked = () => false
   }
@@ -43,11 +42,12 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const changed = command.do()
-    if (changed === false) return this.nothing()
+    if (changed === false) return false
     this.undoStack.push(command)
     if (this.undoStack.length > this.limit) this.undoStack.shift()
     // 新分支一旦產生，舊 redo 歷史已不再能套用到目前狀態。
     this.redoStack.length = 0
+    this.touches.redo.length = 0
     this.notifyChange('execute', command)
     return true
   }
@@ -61,7 +61,7 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const command = this.undoStack.pop()
-    if (!command) return this.nothing()
+    if (!command) return this.replayTouch('undo', 'redo')
     command.undo()
     this.redoStack.push(command)
     this.notifyChange('undo', command)
@@ -72,25 +72,43 @@ export class CommandManager {
     if (this.isLocked()) return false
     this.beforeChange()
     const command = this.redoStack.pop()
-    if (!command) return this.nothing()
+    if (!command) return this.replayTouch('redo', 'undo')
     const changed = command.do()
     if (changed === false) {
       this.redoStack.push(command)
-      return this.nothing()
+      return false
     }
     this.undoStack.push(command)
     this.notifyChange('redo', command)
     return true
   }
 
-  nothing() {
-    this.onNothing()
+  // 打開一格、沒改就離開：內容不動、不多一步復原，只通知外面「存檔重新計時」。
+  // 以前這裡會記一步看不出差別的修改（把空的寫成一個看不見的字、去掉結尾的換行）。步數不要了，
+  // 但存檔的時間點要跟以前一模一樣：多存一次、少存一次都可能讓下一格的字晚存，或把刪到一半的存進去。
+  // 同一格同樣的內容以前只會記一次，復原、重做到底時也各算一次。
+  touch(key, content) {
+    if (this.touches.seen.get(key) === content) return
+    this.touches.seen.set(key, content)
+    this.touches.undo.push([key, content])
+    this.touches.redo.length = 0
+    this.onChange({ type: 'touch', command: null })
+  }
+
+  replayTouch(from, to) {
+    const touch = this.touches[from].pop()
+    if (!touch) return false
+    if (from === 'undo') this.touches.seen.delete(touch[0])
+    else this.touches.seen.set(...touch)
+    this.touches[to].push(touch)
+    this.onChange({ type: 'touch', command: null })
     return false
   }
 
   clear() {
     this.undoStack.length = 0
     this.redoStack.length = 0
+    this.touches = { seen: new Map(), undo: [], redo: [] }
     this.notifyChange('clear', null)
   }
 

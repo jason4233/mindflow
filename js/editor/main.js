@@ -132,8 +132,12 @@ const manager = new CommandManager({
     // 關聯線、概要的小輸入框：離開焦點就會收下
     if (document.activeElement?.matches?.('.feature-inline-editor')) document.activeElement.blur()
   },
-  onNothing: saveSoon,
   onChange: event => {
+    if (event?.type === 'touch') {
+      previewUntil = 0
+      restartSaveTimer()
+      return
+    }
     // 換版型的復原、重做：選取留在原本那顆。改選中心主題的話畫面會跟著被帶走
     if (['undo', 'redo'].includes(event?.type) && doc.layout !== shownLayout && selection?.primaryId) event.command.keepSelection = true
     renderAll(event?.type)
@@ -173,7 +177,6 @@ const edit = new EditController({
     lookOnly(() => liveSize.update())
     edit.positionToolbar?.()
   },
-  onUnchanged: saveSoon,
   // 編輯結束（含 Esc 取消、沒改字的 Enter）後重新預備：這兩條路徑沒有 render，不會經過 selectionchange
   onSessionEnd: () => {
     lookOnly(() => liveSize.finish())
@@ -428,7 +431,6 @@ const featureContext = {
   flushLocal,
   settleInputs,
   settlers,
-  saveSoon,
   previewSize
 }
 initializeDelta(featureContext)
@@ -595,14 +597,12 @@ function prepareExport() {
 function scheduleSave() {
   dirty = true
   toolbar?.setSaveStatus('pending')
-  window.clearTimeout(saveTimer)
-  saveTimer = window.setTimeout(saveNow, 500)
+  restartSaveTimer()
 }
 
-// 打開一格、沒改就離開，或沒得復原：多存一次。自己一條計時，時間到就存，不取消也不延後已經排好的，
-// 所以只會存得更早（中途存過的那份在這裡蓋回來；剛開始打的下一格也一起存到）。
-function saveSoon() {
-  window.setTimeout(() => saveNow(false, { extra: true }), 500)
+function restartSaveTimer() {
+  window.clearTimeout(saveTimer)
+  saveTimer = window.setTimeout(saveNow, 500)
 }
 
 // 編輯進行中的存檔節流：trailing debounce 800ms，但最多等 4 秒一定落盤。
@@ -666,15 +666,13 @@ async function flushLocal() {
   return { ok: !saveBlocked && !dirty && !liveSnapshotPersisted }
 }
 
-function saveNow(force = false, { extra = false } = {}) {
+function saveNow(force = false) {
   // 關窗／強制存檔才 commit（結束編輯無妨）；週期性存檔改用快照，
   // 否則 commit 會 cleanup contenteditable，把正在輸入的使用者踢出編輯狀態。
   if (force) settleInputs()
-  if (!extra) {
-    window.clearTimeout(saveTimer)
-    saveTimer = null
-    cancelLiveSave()
-  }
+  window.clearTimeout(saveTimer)
+  saveTimer = null
+  cancelLiveSave()
   if (saveBlocked) {
     // 使用者把橫幅按掉但衝突還沒解決：下一次存檔嘗試時把橫幅帶回來，不准無聲吞掉變更
     if (dirty && !document.querySelector('[data-mindflow-banner="save-error"]')) showBlockedBanner()
@@ -690,7 +688,7 @@ function saveNow(force = false, { extra = false } = {}) {
   // 預覽進行中不落盤（關閉頁面例外：寧可存下預覽值也不丟失已確認的變更）
   if (!force && previewUntil && Date.now() < previewUntil) {
     restoreLiveEdit?.()
-    if (!extra) saveTimer = window.setTimeout(saveNow, 600)
+    saveTimer = window.setTimeout(saveNow, 600)
     return
   }
   try {

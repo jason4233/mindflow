@@ -737,13 +737,61 @@ def unchanged_does_not_delay(p, label):
         p.page.clock.resume()
 
 
+def no_extra_save(p, label):
+    """拆開版外審 4：沒改就離開不能多存、不能取消別人排好的、也不能被預覽擋住。每一格都要跟線上版同一刻存到同一份字"""
+    now = "() => { const d = JSON.parse(localStorage.getItem('mindflow.doc.doc')); return d.root.children.find(n => n.id === 'b').text }"
+    # 4-3：普通的字沒改就離開，接著把另一格刪空再按 Esc：刪空的不能被存進去
+    paused(p)
+    p.edit('a1')
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(200)
+    before = p.page.evaluate(now)
+    p.edit('b')
+    p.page.keyboard.press('Control+a')
+    p.page.keyboard.press('Backspace')
+    p.page.clock.run_for(400)
+    p.page.keyboard.press('Escape')
+    p.page.clock.run_for(100)
+    check(f'{label}_erased_not_saved', p.page.evaluate(now) == before, repr(p.page.evaluate(now)))
+    p.page.clock.resume()
+    # 4-1：空節點沒改就離開，隔一下在別格打字收下，再換一格打：第二段字照線上版的時間存到
+    paused(p)
+    p.edit('w')
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(200)
+    p.edit('a1')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('Z')
+    p.page.clock.run_for(500)
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(350)
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('XYZ')
+    p.page.clock.run_for(160)
+    check(f'{label}_second_words_saved', p.page.evaluate(now).endswith('XYZ'), repr(p.page.evaluate(now)))
+    p.page.clock.resume()
+    # 4-2：拖過間距又拖回原位，接著空節點沒改就離開：後面打的字不能被預覽擋十秒
+    paused(p)
+    p.page.evaluate("""async () => { const { runAction } = await import('/js/editor/actions.js'); runAction('previewDocumentSpacing', 'x', { horizontal: 40 }); runAction('previewDocumentSpacing', 'x', { horizontal: 30 }) }""")
+    p.page.clock.run_for(800)
+    p.edit('w')
+    p.page.keyboard.press('Enter')
+    p.page.clock.run_for(300)
+    p.edit('b')
+    p.page.keyboard.press('End')
+    p.page.keyboard.insert_text('PQR')
+    p.page.clock.run_for(210)
+    check(f'{label}_preview_does_not_block', p.page.evaluate(now).endswith('PQR'), repr(p.page.evaluate(now)))
+
+
 def double_click_after_first_key(p, label):
     """拆開版外審 3-2：選好幾個、直接打字進去的第一個字，點兩下再按 Esc 也要留著；點兩下之後打的照線上版的時間存"""
-    for how in ('esc', 'type'):
+    for how, first_key in (('esc', 'B'), ('type', 'D')):
         paused(p)
         p.page.locator(p.q('b')).click()
         p.page.keyboard.press('Control+a')
-        p.page.keyboard.press('B')
+        p.page.keyboard.press(first_key)
         node_id = p.page.evaluate("() => document.querySelector('.mind-node.is-editing').dataset.nodeId")
         at = p.box(p.q(node_id) + ' .mind-node__text')
         p.page.mouse.dblclick(at['x'] + 5, at['y'] + at['height'] / 2)
@@ -805,7 +853,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
