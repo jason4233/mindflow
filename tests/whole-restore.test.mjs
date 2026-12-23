@@ -19,7 +19,7 @@ if (missing && process.env.CI) test('整份放回一定要跑到', () => assert.
 
 const WHOLE = /已把備份整份放回來：(\d+) 份文件（其中 (\d+) 份在回收筒）/u
 const INDEX = 'mindflow.docs.index'
-/** 手機的 localStorage 最多這麼多字；設定放完至少要剩 ROOM，自動留的歷史版本放完至少要剩一半。 */
+/** 手機的 localStorage 最多這麼多字；設定放完至少要剩 ROOM，自己取名的版本放完至少要剩一半。 */
 const FULL = 5 * 1024 * 1024
 const ROOM = 200_000
 const HALF = 2_600_000
@@ -86,7 +86,8 @@ function assertSame(page, entries) {
   assert.deepEqual(rows(now?.docs), rows(was.docs), '清單上是同樣那幾份、同樣順序')
   assert.deepEqual(rows(now.trash), rows(was.trash), '回收筒是同樣那幾份')
   assert.deepEqual([...now.favorites].sort(), [...was.favorites].sort(), '收藏')
-  for (const [key, value] of Object.entries(entries)) if (key !== INDEX) assert.equal(stored(page, key), value, `${key} 一個字都不差`)
+  // 自動留的歷史版本不帶（會占掉他接著打字的空間）
+  for (const [key, value] of Object.entries(entries)) if (key !== INDEX) assert.equal(stored(page, key), key.startsWith('mindflow.history.') ? null : value, `${key} 一個字都不差`)
 }
 /** 畫面還在開的時候，他就先開了一份新的。 */
 function startOwn(page) {
@@ -113,7 +114,7 @@ test('空的手機：整份照原樣放回，說出幾份、回收筒幾份；�
   const asked = []
   page.scope.confirm = message => asked.push(message)
   const said = await restoreFile(page, text)
-  assert.match(asked.join(), /^這台現在是空的。要把 \d\d-\d\d \d\d:\d\d 的備份（4 份文件）整份照原樣放回來嗎？$/u)
+  assert.match(asked.join(), /^這台現在是空的。要把 \d\d-\d\d \d\d:\d\d 的備份（4 份文件）整份照原樣放回來嗎？以前自動留的歷史版本不會一起放。$/u)
   assert.equal(said, `已把備份整份放回來：4 份文件（其中 1 份在回收筒）。${WAIT}`)
   assertSame(page, entries)
   assert.equal(page.scope.document.querySelector('[data-sync-sidebar-detail]').textContent, '4 份文件', '同步那一格的數字也要跟著變')
@@ -221,7 +222,7 @@ for (const saved of [false, true]) {
           if (!plan.fired) break
         }
       }
-      assert.ok(at.size > Object.keys(entries).length, `每一個寫入點都要關到：${[...at].join('、')}`)
+      assert.ok(at.size > Object.keys(entries).filter(key => !key.startsWith('mindflow.history.')).length, `每一個寫入點都要關到：${[...at].join('、')}`)
       // 自動備份和 localStorage 都還沒進磁碟就斷電：只會是空的。其他時候兩種都要碰到。
       assert.ok(seen.空的 > 0 && (seen.全部在 > 0) === (!power || saved), JSON.stringify(seen))
     })
@@ -357,7 +358,7 @@ test('放回之後接上同步：認得是同一份，不多出副本，回收�
   await page.configure()
   for (const each of [page, desk, page]) await each.sync()
   assert.deepEqual(rows(parse(stored(page, INDEX)).docs).sort((x, y) => x.id.localeCompare(y.id)), rows(parse(entries[INDEX]).docs).sort((x, y) => x.id.localeCompare(y.id)))
-  for (const [key, value] of Object.entries(entries)) if (key !== INDEX) assert.equal(stored(page, key), value, key)
+  for (const [key, value] of Object.entries(entries)) if (key !== INDEX && !key.startsWith('mindflow.history.')) assert.equal(stored(page, key), value, key)
   assert.deepEqual((await desk.docs()).map(({ id, where, favorite }) => ({ id, where, favorite })), onDesk.map(({ id, where, favorite }) => ({ id, where, favorite })))
 })
 
@@ -526,7 +527,7 @@ test('接著同步的手機自己把圖刪光、後悔了再從備份放回：�
   for (const each of [page, desk]) assert.deepEqual((await each.docs()).map(({ id, where }) => [id, where]), [['a', '清單'], ['b', '清單']])
 })
 
-test('空間快滿了：圖一定放，設定放完至少要剩 20 萬字、歷史版本放完至少要剩一半；沒放的照實說，之後打的字存得進去', { skip: missing }, async t => {
+test('空間快滿了：圖一定放，設定放完至少要剩 20 萬字、自己取名的版本放完至少要剩一半；沒放的照實說，之後打的字存得進去', { skip: missing }, async t => {
   const world = await createWorld(t)
   const { text, entries } = await oldPhone(world)
   const backup = JSON.parse(text)
@@ -543,12 +544,12 @@ test('空間快滿了：圖一定放，設定放完至少要剩 20 萬字、歷�
     assert.match(answer, WHOLE)
     for (const key of Object.keys(entries)) if (key.startsWith('mindflow.doc.')) assert.equal(stored(page, key), entries[key], key)
     assert.deepEqual((await page.docs()).map(({ id }) => id), ['a', 'b', 'c', 'd'])
-    const settings = Object.keys(backup.entries).filter(key => key !== INDEX && !key.startsWith('mindflow.doc.'))
+    const settings = Object.keys(backup.entries).filter(key => key !== INDEX && !/^mindflow\.(?:doc|history)\./u.test(key))
     const placed = settings.filter(key => stored(page, key) === backup.entries[key])
-    assert.equal(answer.includes('有些以前的版本紀錄或設定沒有放回來（圖和字都在，備份檔裡也還有）'), placed.length < settings.length, `${room}：${answer}`)
+    assert.equal(answer.includes('有些自己取名的版本或設定沒有放回來（圖和字都在）'), placed.length < settings.length, `${room}：${answer}`)
     const spare = FULL - phone.storageUsed()
     if (placed.length) assert.ok(spare >= ROOM, `放了 ${placed.length} 個設定，只剩 ${spare}`)
-    if (placed.some(key => key.startsWith('mindflow.history.'))) assert.ok(spare >= HALF, `放了歷史版本，只剩 ${spare}`)
+    if (placed.includes('mindflow.named.a')) assert.ok(spare >= HALF, `放了取名的版本，只剩 ${spare}`)
     seen.add(placed.length === 0 ? '沒放' : placed.length === settings.length ? '全放' : '放一些')
     if (room >= documents + ROOM) {
       page.scope.localStorage.setItem('other.typed', 'x'.repeat(ROOM - 1000))
@@ -589,20 +590,20 @@ test('剛裝好的手機，說放好了就馬上被關掉：跟平常資料不�
   assert.equal(said(page), '本機資料不見了，已自動從手機備份還原。')
 })
 
-test('舊手機的歷史版本很大：不放回來，照實說；之後改別張圖、存新的字都放得下', { skip: missing }, async t => {
+test('舊手機的自動歷史版本不帶過來：之後一直改大張的，別張圖的新字還是放得下', { skip: missing }, async t => {
   const world = await createWorld(t)
   const { text } = await oldPhone(world)
   const backup = JSON.parse(text)
   const big = parse(EXTRAS['mindflow.history.a'])[0]
-  backup.entries['mindflow.history.a'] = JSON.stringify(Array.from({ length: 30 }, (_, index) => ({ ...big, id: `snap-${index}`, document: { ...big.document, note: 'x'.repeat(160_000) } })))
+  backup.entries['mindflow.history.a'] = JSON.stringify(Array.from({ length: 30 }, (_, index) => ({ ...big, id: `snap-${index}`, document: { ...big.document, note: 'x'.repeat(80_000) } })))
   const phone = world.device('新手機')
   let page = await home(phone)
-  assert.match(await restoreFile(page, JSON.stringify(backup)), /有些以前的版本紀錄或設定沒有放回來（圖和字都在，備份檔裡也還有）/u)
-  assert.equal(stored(page, 'mindflow.history.a'), null)
-  assert.equal(stored(page, 'mindflow.history.b'), backup.entries['mindflow.history.b'], '小的照放')
-  await page.write('b', 'b-1', '長'.repeat(200_000))
-  await phone.advance(361_000)
-  await page.write('b', 'b-1', `${'長'.repeat(200_000)}短`)
+  assert.match(await restoreFile(page, JSON.stringify(backup)), WHOLE)
+  assert.deepEqual([...phone.storage.memory.keys()].filter(key => key.startsWith('mindflow.history.')), [])
+  for (let count = 0; count < 13; count += 1) {
+    await page.write('b', 'b-1', '長'.repeat(200_000 + count))
+    await phone.advance(361_000)
+  }
   await page.write('c', 'c-1', '新'.repeat(3000))
   await phone.quit()
   page = await home(phone)

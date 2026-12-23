@@ -44,7 +44,7 @@ export function mountMobileBackupSection(container, {
   section.dataset.mobileBackup = 'true'
   section.innerHTML = `
     <h3>手機備份</h3>
-    <p class="sync-field-hint">每 2 分鐘自動備份到 App 內（保留 10 份）。重新安裝或換手機前，請先「匯出備份」存到雲端硬碟或傳給自己。還原時，這台是空的就整份照原樣放回來；已經有文件就以副本加入，不會覆蓋或刪除現有文件。</p>
+    <p class="sync-field-hint">每 2 分鐘自動備份到 App 內（保留 10 份）。重新安裝或換手機前，請先「匯出備份」存到雲端硬碟或傳給自己。還原時，這台是空的就整份照原樣放回來（以前自動留的歷史版本除外）；已經有文件就以副本加入，不會覆蓋或刪除現有文件。</p>
     <div class="mobile-backup-actions">
       <button type="button" data-backup-export>匯出備份</button>
       <button type="button" data-backup-list>從自動備份還原…</button>
