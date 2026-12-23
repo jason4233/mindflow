@@ -19,9 +19,10 @@ if (missing && process.env.CI) test('整份放回一定要跑到', () => assert.
 
 const WHOLE = /已把備份整份放回來：(\d+) 份文件（其中 (\d+) 份在回收筒）/u
 const INDEX = 'mindflow.docs.index'
-/** 手機的 localStorage 最多這麼多字；設定和版本紀錄放完至少要剩這麼多。 */
+/** 手機的 localStorage 最多這麼多字；設定放完至少要剩 ROOM，自動留的歷史版本放完至少要剩一半。 */
 const FULL = 5 * 1024 * 1024
 const ROOM = 200_000
+const HALF = 2_600_000
 /** 放回來之後加的那一句。 */
 const WAIT = '先不要關掉 App，等一分鐘讓它存好。'
 /** 跟文件一起搬的：版本紀錄、單獨設過的排法、檢視方式、主題、常用顏色、小地圖。 */
@@ -525,7 +526,7 @@ test('接著同步的手機自己把圖刪光、後悔了再從備份放回：�
   for (const each of [page, desk]) assert.deepEqual((await each.docs()).map(({ id, where }) => [id, where]), [['a', '清單'], ['b', '清單']])
 })
 
-test('空間快滿了：圖一定放，設定和版本紀錄放完至少要剩 20 萬字；沒放的照實說，之後打的字存得進去', { skip: missing }, async t => {
+test('空間快滿了：圖一定放，設定放完至少要剩 20 萬字、歷史版本放完至少要剩一半；沒放的照實說，之後打的字存得進去', { skip: missing }, async t => {
   const world = await createWorld(t)
   const { text, entries } = await oldPhone(world)
   const backup = JSON.parse(text)
@@ -534,7 +535,7 @@ test('空間快滿了：圖一定放，設定和版本紀錄放完至少要剩 2
   const documents = size(Object.keys(backup.entries).filter(key => key.startsWith('mindflow.doc.') || key === INDEX))
   const seen = new Set()
   // 從剛好放得下圖，到全部都放得下
-  for (const room of [documents + 400, documents + 100_000, documents + ROOM, documents + ROOM + 500, documents + ROOM + 20_000, documents + ROOM + 60_000]) {
+  for (const room of [documents + 400, documents + 100_000, documents + ROOM, documents + ROOM + 500, documents + ROOM + 20_000, documents + ROOM + 60_000, documents + HALF, documents + HALF + 60_000]) {
     const phone = world.device(`新手機${room}`)
     let page = await home(phone)
     fillTo(phone, page, room)
@@ -544,8 +545,10 @@ test('空間快滿了：圖一定放，設定和版本紀錄放完至少要剩 2
     assert.deepEqual((await page.docs()).map(({ id }) => id), ['a', 'b', 'c', 'd'])
     const settings = Object.keys(backup.entries).filter(key => key !== INDEX && !key.startsWith('mindflow.doc.'))
     const placed = settings.filter(key => stored(page, key) === backup.entries[key])
-    assert.equal(answer.includes('有些以前的版本紀錄或設定沒有放回來（圖和字都在）'), placed.length < settings.length, `${room}：${answer}`)
-    if (placed.length) assert.ok(FULL - phone.storageUsed() >= ROOM, `放了 ${placed.length} 個設定，只剩 ${FULL - phone.storageUsed()}`)
+    assert.equal(answer.includes('有些以前的版本紀錄或設定沒有放回來（圖和字都在，備份檔裡也還有）'), placed.length < settings.length, `${room}：${answer}`)
+    const spare = FULL - phone.storageUsed()
+    if (placed.length) assert.ok(spare >= ROOM, `放了 ${placed.length} 個設定，只剩 ${spare}`)
+    if (placed.some(key => key.startsWith('mindflow.history.'))) assert.ok(spare >= HALF, `放了歷史版本，只剩 ${spare}`)
     seen.add(placed.length === 0 ? '沒放' : placed.length === settings.length ? '全放' : '放一些')
     if (room >= documents + ROOM) {
       page.scope.localStorage.setItem('other.typed', 'x'.repeat(ROOM - 1000))
@@ -557,24 +560,53 @@ test('空間快滿了：圖一定放，設定和版本紀錄放完至少要剩 2
   assert.deepEqual([...seen].sort(), ['全放', '放一些', '沒放'].sort())
 })
 
-test('說放好了就馬上被關掉：自動備份存的是剛放回來的這一份，不是更早的那份', { skip: missing }, async t => {
+test('這台已經有自動備份的：從清單上選一份放回來，十份一份都不少、一個字都沒動，也不換位置', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const phone = world.device('手機')
+  const page = await home(phone)
+  await page.create('合約', ['只有最早那份有的字'], { id: 'a' })
+  for (let count = 0; count < 12; count += 1) {
+    await phone.advance(121_000)
+    await page.write('a', 'a-1', `第 ${count} 次`)
+  }
+  const backups = () => [...phone.native.files].filter(([, text]) => parse(text)?.entries).sort()
+  await page.deleteForever('a')
+  assert.equal(isEmpty(page), true)
+  const before = backups()
+  assert.equal(before.length, 10)
+  assert.match(await restoreAutomatic(page), WHOLE)
+  assert.deepEqual(backups(), before)
+})
+
+test('剛裝好的手機，說放好了就馬上被關掉：跟平常資料不見時一樣，從剛存的自動備份救回來', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const { text, entries } = await oldPhone(world)
+  const phone = world.device('新手機')
+  assert.match(await restoreFile(await home(phone), text), WHOLE)
+  phone.crash()
+  const page = await home(phone)
+  assertSame(page, entries)
+  assert.equal(said(page), '本機資料不見了，已自動從手機備份還原。')
+})
+
+test('舊手機的歷史版本很大：不放回來，照實說；之後改別張圖、存新的字都放得下', { skip: missing }, async t => {
   const world = await createWorld(t)
   const { text } = await oldPhone(world)
-  const other = await world.device('另一支手機').boot({ page: 'home', build: RELEASED })
-  await other.create('另一份', ['丙'], { id: 'z' })
-  const second = (await exported(other)).text
+  const backup = JSON.parse(text)
+  const big = parse(EXTRAS['mindflow.history.a'])[0]
+  backup.entries['mindflow.history.a'] = JSON.stringify(Array.from({ length: 30 }, (_, index) => ({ ...big, id: `snap-${index}`, document: { ...big.document, note: 'x'.repeat(160_000) } })))
   const phone = world.device('新手機')
   let page = await home(phone)
-  assert.match(await restoreFile(page, text), WHOLE)
-  for (const id of ['a', 'b', 'c', 'd']) await page.deleteForever(id)
-  assert.equal(isEmpty(page), true)
-  assert.match(await restoreFile(page, second), WHOLE)
-  phone.crash()
-  page = await home(phone)
-  assert.deepEqual((await page.docs()).map(({ id }) => id), ['z'], '前面刪掉的四份不會回來')
-  assert.equal(said(page), '本機資料不見了，已自動從手機備份還原。')
+  assert.match(await restoreFile(page, JSON.stringify(backup)), /有些以前的版本紀錄或設定沒有放回來（圖和字都在，備份檔裡也還有）/u)
+  assert.equal(stored(page, 'mindflow.history.a'), null)
+  assert.equal(stored(page, 'mindflow.history.b'), backup.entries['mindflow.history.b'], '小的照放')
+  await page.write('b', 'b-1', '長'.repeat(200_000))
+  await phone.advance(361_000)
+  await page.write('b', 'b-1', `${'長'.repeat(200_000)}短`)
+  await page.write('c', 'c-1', '新'.repeat(3000))
   await phone.quit()
-  assert.deepEqual((await (await home(phone)).docs()).map(({ id }) => id), ['z'])
+  page = await home(phone)
+  assert.equal(await page.text('c', 'c-1'), '新'.repeat(3000))
 })
 
 test('放回來之後的自動備份存不進去：一樣說先不要關；馬上被關掉就還是空的，同一個檔再選一次', { skip: missing }, async t => {

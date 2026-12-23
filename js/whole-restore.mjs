@@ -2,7 +2,7 @@
  * 空的手機從備份檔整份放回來：文件編號、回收筒、收藏、版本紀錄、單獨設過的排法、主題都照原樣，不當副本加入。
  * 換手機、或移除 App 再裝新的時候用。這台有任何一份文件（回收筒裡的也算）就不走這裡。
  *
- * 一口氣放進 localStorage，放不下就一個都不動。localStorage 要過幾秒到一兩分鐘才真的到磁碟，所以放好馬上存一份自動備份：
+ * 一口氣放進 localStorage，放不下就一個都不動。localStorage 要過幾秒到一兩分鐘才真的到磁碟，所以剛裝好的手機放好馬上存一份自動備份：
  * 這時候 App 被關掉，下次打開不是整份都在、就是跟平常資料不見時一樣從自動備份救回來，不然就還是空的，同一個檔再選一次。
  * 這裡不另外記「放到哪裡」，也不在之後補放：補放會跟他後來改的、刪的打架。
  */
@@ -13,8 +13,8 @@ import { STORE_EPOCH_KEY, assertSupportedDocument, newStoreEpoch } from './sync-
 
 /** 放回來的時候換的本機識別碼；跟現在的一樣＝之後還沒同步成功過（同步每成功一次就會換）。 */
 const MARK = 'mindflow.backup.wholeRestore'
-/** 設定和版本紀錄放完，至少還要剩這麼多字，不能害他接著打的字存不進去。 */
-const ROOM = 200_000
+/** 放完至少還要剩這麼多字，不能害他接著打的字存不進去。自動留的歷史版本最大、也最不要緊：放完還剩一半才放。 */
+const roomAfter = key => (key.startsWith('mindflow.history.') ? 2_600_000 : 200_000)
 
 /** 文件和目錄以外的設定；只跟這支手機有關的（更新提示、備份提示）不帶。同步的記號在讀備份檔時就拿掉了（backup-rules.mjs）。 */
 const isSetting = key => !/^mindflow\.(?:mobile|backup|journal)\./u.test(key) && key !== DOCUMENT_INDEX_KEY && !key.startsWith(DOCUMENT_KEY_PREFIX)
@@ -68,12 +68,11 @@ function place(storage, { docs, settings, index }) {
   const list = [[DOCUMENT_INDEX_KEY, JSON.stringify({ version: 2, ...index })], [MARK, epoch]]
   let room = roomLeft(storage) - [...documents, ...list].reduce((sum, [key, value]) => sum + grows(storage, key, value), 0)
   if (room < 0) return null
-  room -= ROOM
   const left = []
-  // 小的先放：版本紀錄最大，不能擠掉主題和排法。
+  // 小的先放：大的不能擠掉主題和排法。
   const fits = Object.entries(settings).sort(([, one], [, other]) => one.length - other.length).filter(([key, value]) => {
     const more = grows(storage, key, value)
-    if (more > room) { left.push(key); return false }
+    if (room - more < roomAfter(key)) { left.push(key); return false }
     room -= more
     return true
   })
@@ -112,10 +111,12 @@ export async function restoreFromScreen(backup, { store, confirm, say, windowRef
   if (!left) return say('沒有放回來（App 的空間不夠），這台還是原來的樣子。備份檔沒有動。', 'error')
   windowRef.dispatchEvent(new windowRef.CustomEvent('mindflow:sync-applied', { detail: { changedDocIds: ids, source: 'backup-restore' } }))
   say('正在放回來，先不要關掉 App…', 'progress')
-  await store.writeBackup({ reason: 'whole-restore' }).catch(error => console.error('MindFlow 手機備份失敗', error))
+  // 只有一份自動備份都沒有的時候才馬上存：已經有的不能為了這個擠掉一份，照平常的時間存就好。
+  await store.listBackups().then(list => list.length || store.writeBackup({ reason: 'whole-restore' }))
+    .catch(error => console.error('MindFlow 手機備份失敗', error))
   const parts = [`已把備份整份放回來：${ids.length} 份文件（其中 ${content.index.trash.length} 份在回收筒）`]
   if (broken.length) parts.push(`${broken.map(title => `《${title}》`).join('、')}在備份檔裡就打不開，沒有放回來`)
-  if (left.length) parts.push('App 的空間快滿了，有些以前的版本紀錄或設定沒有放回來（圖和字都在）')
+  if (left.length) parts.push('為了留空間給新的字，有些以前的版本紀錄或設定沒有放回來（圖和字都在，備份檔裡也還有）')
   say(`${parts.join('；')}。先不要關掉 App，等一分鐘讓它存好。`, parts.length > 1 ? 'warning' : 'success')
 }
 
