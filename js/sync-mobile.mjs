@@ -16,6 +16,7 @@ import {
   writeExpectations,
   writesChangeEntries
 } from './sync-plan.mjs'
+import { isFreshWholeRestore } from './whole-restore.mjs'
 
 export const MOBILE_SYNC_CONFIG_KEY = 'mindflow.sync.mobile.config'
 export const MOBILE_SYNC_TOKEN_KEY = 'mindflow.sync.mobile.token'
@@ -600,6 +601,15 @@ async function reconcileAttempt({ cfg, state, storage, client, syncNow, pushedTh
     ? JSON.parse(await client.getBlobRaw(cfg, manifestEntry.sha))
     : emptyManifest()
   const base = trustedBase(state, entries)
+  // 剛從備份整份放回來、第一次接同步：備份之後在別台永久刪除過的，只做聯集會讓它悄悄回到每一台的清單；放在回收筒，要的話還救得回來。
+  if (!base && isFreshWholeRestore(entries)) {
+    for (const [id, purgedAt] of Object.entries(remoteManifest.tombstones ?? {})) {
+      const document = localState.docs[id]
+      if (document?.state === 'active' && Date.parse(document.updatedAt) <= Date.parse(purgedAt)) {
+        localState.docs[id] = { ...document, state: 'trashed', deletedAt: purgedAt }
+      }
+    }
+  }
   const plan = computeSyncPlan({
     local: localState,
     remoteManifest,
@@ -942,9 +952,13 @@ export function createMobileSyncApi({
       state: isEnabled() ? 'idle' : 'disabled',
       lastSyncAt: state.lastSyncAt,
       lastError: null,
-      docCount: Object.keys(buildLocalState(readStorageEntries(storage)).docs).length
+      docCount: countDocs()
     })
   })
+
+  function countDocs() {
+    return Object.keys(buildLocalState(readStorageEntries(storage)).docs).length
+  }
 
   function isEnabled() {
     return config.enabled === true && Boolean(config.repo && config.token)
@@ -1086,7 +1100,6 @@ export function createMobileSyncApi({
     }
     state = outcome.nextState
     await preferenceStore.saveState(state)
-    const localState = buildLocalState(readStorageEntries(storage))
     const warnings = []
     if (!repoStatus.private) warnings.push('GitHub repo 是 public，心智圖內容可能公開；請立即改為 private。')
     if (outcome.quarantinedIds.length) {
@@ -1097,7 +1110,7 @@ export function createMobileSyncApi({
       state: 'idle',
       lastSyncAt: syncNow.toISOString(),
       lastError: null,
-      docCount: Object.keys(localState.docs).length,
+      docCount: countDocs(),
       warning
     })
     return warning ? { warning } : {}
@@ -1224,7 +1237,8 @@ export function createMobileSyncApi({
     },
     async getStatus() {
       await ready
-      return publicStatus(status)
+      // 份數現算：從備份放回來、開了新的一份，都不會經過同步。
+      return publicStatus({ ...status, docCount: countDocs() })
     },
     onStatus(listener) {
       if (typeof listener !== 'function') throw new TypeError('A status listener is required')

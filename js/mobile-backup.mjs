@@ -25,6 +25,8 @@ const RESTORE_FAILED_PATHS = [
 ]
 // 還原失敗、來源還沒另存成功時記下來源；保護好之前暫停輪替
 const RESTORE_PENDING_PATH = `${MOBILE_BACKUP_DIRECTORY}/restore-pending.json`
+// 整份放回來時先記下整份內容，localStorage 真的進了磁碟才清掉（見 whole-restore.mjs）
+const WHOLE_RESTORE_PATH = `${MOBILE_BACKUP_DIRECTORY}/whole-restore.json`
 const RESTORE_FAILED_NOTICE_KEY = 'mindflow.backup.restoreFailed'
 const EXPORT_FS_DIRECTORY = 'CACHE'
 const HISTORY_KEY_PREFIX = 'mindflow.history.'
@@ -127,7 +129,7 @@ export function forgetStoreEpochIfStorageLost(storage) {
 
 /**
  * 自動還原失敗時要丟出的錯誤：回滾沒完成就標 rollbackIncomplete。丟出的值掛不上旗標時
- * （原始值、null、不可擴充的物件）改丟一個帶 cause 的新 Error。回滾與來源保護都做完才呼叫。
+ * （原始值、null、不可擴充的物件）改丟一個帶 cause 的新 Error。回滾做完才呼叫。
  */
 function restoreFailure(error, rollbackIncomplete) {
   if (!rollbackIncomplete) return error
@@ -138,6 +140,58 @@ function restoreFailure(error, rollbackIncomplete) {
   const wrapped = new Error('MindFlow backup restore failed and the rollback was incomplete', { cause: error })
   wrapped.rollbackIncomplete = true
   return wrapped
+}
+
+/**
+ * 把一批內容照順序寫進 localStorage：要嘛都在，要嘛全部撤回、丟出原本的錯。中間不能 await。
+ * 寫入內容之前先換掉本機儲存區識別碼：Preferences 裡的同步 base 是較新的那一份，
+ * 識別碼對不上才會被當成首次同步（只做聯集）。不能只移除標記——升級前沒有識別碼的 base
+ * 在「本機也沒有標記」時會被信任一次。標記先寫：還原內容落盤時，新標記一定已經在磁碟上。
+ * @param {[string, string | Function][]} entries  值給函式的話，輪到它才用 { epoch, left } 算
+ * @param {(key: string) => boolean} [options.spare]  放不下時可以先不放的，從最後放的開始讓位
+ * @returns {string[]} 沒放進去的 key（left）
+ */
+export function writeOrRollBack(storage, entries, { spare = () => false } = {}) {
+  const written = []
+  const left = []
+  const undo = ({ key, previous }) => {
+    if (previous === null) storage.removeItem(key)
+    else storage.setItem(key, previous)
+  }
+  const epoch = newStoreEpoch()
+  try {
+    // 識別碼不列入回滾（見下方 catch），直接寫
+    storage.setItem(STORE_EPOCH_KEY, epoch)
+    for (const [key, value] of entries) {
+      const previous = storage.getItem(key)
+      for (;;) {
+        try {
+          storage.setItem(key, typeof value === 'function' ? value({ epoch, left }) : value)
+          written.push({ key, previous })
+          break
+        } catch (error) {
+          if (spare(key)) { left.push(key); break }
+          const last = written.map(item => spare(item.key)).lastIndexOf(true)
+          if (last === -1) throw error
+          const [item] = written.splice(last, 1)
+          undo(item)
+          left.push(item.key)
+        }
+      }
+    }
+    return left
+  } catch (error) {
+    // 寫到一半失敗（多半是空間不足）：回滾已寫的，儲存區維持「空的」，下次開啟才會再自動還原；
+    // 半套內容會讓之後的檢查以為不需要還原，剩下的文件就再也不會自動救回。回滾本身失敗不能吞掉。
+    // 識別碼不撤回，完整回滾也一樣：舊識別碼配上 Preferences 裡的同步狀態會讓舊 base 被信任，
+    // 之後本機少掉的 base 文件（有內容撤回失敗，或回滾後使用者先建了新文件）會被當成本機刪除推上雲端。
+    // 寫新識別碼本身失敗時什麼都還沒寫、值也沒變過，不必寫回。
+    let rollbackIncomplete = false
+    for (const item of written.reverse()) {
+      try { undo(item) } catch { rollbackIncomplete = true }
+    }
+    throw restoreFailure(error, rollbackIncomplete)
+  }
 }
 
 export function formatBackupStamp(value) {
@@ -283,36 +337,12 @@ export function createMobileBackupStore({
       await writePendingMarker(null).catch(() => {})
       return false
     }
-    // 寫入還原內容之前先換掉本機儲存區識別碼：Preferences 裡的同步 base 是較新的那一份，
-    // 識別碼對不上才會被當成首次同步（只做聯集）。不能只移除標記——升級前沒有識別碼的 base
-    // 在「本機也沒有標記」時會被信任一次。標記先寫：還原內容落盤時，新標記一定已經在磁碟上。
-    const written = []
-    const write = (key, value) => {
-      written.push({ key, previous: storage.getItem(key) })
-      storage.setItem(key, value)
-    }
     try {
-      // 識別碼不列入回滾（見下方 catch），直接寫
-      storage.setItem(STORE_EPOCH_KEY, newStoreEpoch())
-      for (const [key, value] of Object.entries(backup.entries)) write(key, value)
+      writeOrRollBack(storage, Object.entries(backup.entries))
     } catch (error) {
-      // 寫到一半失敗（多半是空間不足）：回滾已寫的，儲存區維持「空的」，下次開啟才會再自動還原；
-      // 半套內容會讓之後的檢查以為不需要還原，剩下的文件就再也不會自動救回。回滾本身失敗不能吞掉。
-      // 識別碼不撤回，完整回滾也一樣：舊識別碼配上 Preferences 裡的同步狀態會讓舊 base 被信任，
-      // 之後本機少掉的 base 文件（有內容撤回失敗，或回滾後使用者先建了新文件）會被當成本機刪除推上雲端。
-      // 寫新識別碼本身失敗時什麼都還沒寫、值也沒變過，不必寫回。
-      let rollbackIncomplete = false
-      for (const item of written.reverse()) {
-        try {
-          if (item.previous === null) storage.removeItem(item.key)
-          else storage.setItem(item.key, item.previous)
-        } catch {
-          rollbackIncomplete = true
-        }
-      }
       // 這份備份另存到不會被輪替的位置（「從自動備份還原」也找得到）；另存成功才解除輪替暫停
       await ensureRestoreSourceProtected()
-      throw restoreFailure(error, rollbackIncomplete)
+      throw error
     }
     pendingRestoreSource = null
     await writePendingMarker(null).catch(() => {})
@@ -328,6 +358,14 @@ export function createMobileBackupStore({
       encoding: 'utf8',
       recursive: true
     })
+  }
+
+  const readWholeRestore = () => readText(WHOLE_RESTORE_PATH)
+
+  /** 記下要整份放回來的內容，讀回來一字不差才算；null＝清掉。 */
+  async function writeWholeRestore(text) {
+    await filesystem.writeFile({ path: WHOLE_RESTORE_PATH, data: text ?? 'null', directory, encoding: 'utf8', recursive: true })
+    if (text !== null && await readWholeRestore() !== text) throw new Error('MindFlow could not save the backup being restored')
   }
 
   /**
@@ -443,6 +481,8 @@ export function createMobileBackupStore({
     listBackups,
     restoreLatestIfEmpty,
     restoreAsCopies,
+    readWholeRestore,
+    writeWholeRestore,
     exportBackup
   })
 }
@@ -471,13 +511,19 @@ export function startMobileBackups({
   importCopy,
   intervalMs = MOBILE_BACKUP_INTERVAL_MS,
   setIntervalFn = globalThis.setInterval,
+  finishPending = async () => false,
   reload = () => windowRef.location.reload()
 } = {}) {
   if (!filesystem || !storage) return null
   const store = createMobileBackupStore({ filesystem, storage, share, importCopy })
   const backup = reason => store.writeBackup({ reason }).catch(error => console.error('MindFlow 手機備份失敗', error))
 
-  const ready = store.restoreLatestIfEmpty().then(restored => {
+  // 上次整份放回來還沒放好的先補齊，才看得出這台是不是空的。補不齊也要照常檢查。
+  const finished = finishPending({ store, storage, session: windowRef?.sessionStorage }).catch(error => {
+    console.error('MindFlow：上次整份放回來沒有補齊', error)
+    return false
+  })
+  const ready = finished.then(placed => placed || store.restoreLatestIfEmpty()).then(restored => {
     if (restored) {
       try { windowRef.sessionStorage?.setItem('mindflow.backup.restored', '1') } catch { /* 只影響提示 */ }
       reload()
