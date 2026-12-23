@@ -9,13 +9,17 @@
  *   四、同步的記號和權杖不帶；接上同步之後認得是同一份，不多出副本；別台永久刪除過的不會回到清單。
  */
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
 import { TOKEN, createWorld, hasBuild } from './helpers/crash-device.mjs'
 
 const RELEASED = 'e222ccb'
-const missing = hasBuild(RELEASED) ? false : `這個 clone 抓不到正式版 ${RELEASED} 的原始碼，沒有跑（CI 要設 fetch-depth: 0）`
-if (missing && process.env.CI) test('整份放回一定要跑到', () => assert.fail(missing))
+const noBuild = hasBuild(RELEASED) ? false : `這個 clone 抓不到正式版 ${RELEASED} 的原始碼，沒有跑（CI 要設 fetch-depth: 0）`
+/** 入口關著的時候（手機換固定簽章那次再打開），只考「跟正式版一樣以副本加入」。 */
+const OPEN = readFileSync(new URL('../js/mobile-settings.mjs', import.meta.url), 'utf8').includes('restoreFromScreen')
+const missing = noBuild || (OPEN ? false : '整份放回的入口關著')
+if (noBuild && process.env.CI) test('整份放回一定要跑到', () => assert.fail(noBuild))
 
 const WHOLE = /已把備份整份放回來：(\d+) 份文件（其中 (\d+) 份在回收筒）/u
 const INDEX = 'mindflow.docs.index'
@@ -111,6 +115,21 @@ function fillTo(phone, page, room) {
 const isEmpty = page => page.store.listDocuments().length + page.store.listTrashedDocuments().length === 0
 const home = phone => phone.boot({ page: 'home' })
 const listed = async page => (await page.docs()).filter(({ where }) => where === '清單').map(({ id }) => id)
+
+test('入口關著：空的手機選備份檔，問的話、說的話、放進來的每一份都跟正式版一樣', { skip: noBuild || (OPEN && '入口開著') }, async t => {
+  const seen = {}
+  for (const build of ['195226ca', 'dev']) {
+    const world = await createWorld(t)
+    const { text } = await oldPhone(world)
+    const phone = world.device('新手機')
+    const page = await phone.boot({ page: 'home', build })
+    const said = await restoreFile(page, text)
+    const docs = await page.docs()
+    seen[build] = { said, docs: await Promise.all(docs.map(async ({ id, title, where }) => [title, where, (await page.read(id)).root.children.map(node => node.text)])) }
+  }
+  assert.equal(seen.dev.docs.length, 4)
+  assert.deepEqual(seen.dev, seen['195226ca'])
+})
 
 test('空的手機：整份照原樣放回，說出幾份、回收筒幾份；重開還在', { skip: missing }, async t => {
   const world = await createWorld(t)

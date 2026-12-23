@@ -3,7 +3,6 @@
  */
 import { backupDocuments, consumeRestoreFailedNotice, consumeRestoredNotice, formatBackupStamp, parseBackupPayload } from './mobile-backup.mjs'
 import { PairingError, decodePairingPayload } from './pairing.mjs'
-import { restoreFromScreen } from './whole-restore.mjs'
 
 /** 剛從手機備份自動還原並重新載入時，或自動還原失敗時，提示一次。 */
 export function showRestoredNoticeIfNeeded({ windowRef = globalThis.window, documentRef = globalThis.document } = {}) {
@@ -44,7 +43,7 @@ export function mountMobileBackupSection(container, {
   section.dataset.mobileBackup = 'true'
   section.innerHTML = `
     <h3>手機備份</h3>
-    <p class="sync-field-hint">每 2 分鐘自動備份到 App 內（保留 10 份）。重新安裝或換手機前，請先「匯出備份」存到雲端硬碟或傳給自己。還原時，這台是空的就整份照原樣放回來（以前自動留的歷史版本除外）；已經有文件就以副本加入，不會覆蓋或刪除現有文件。</p>
+    <p class="sync-field-hint">每 2 分鐘自動備份到 App 內（保留 10 份）。重新安裝或換手機前，請先「匯出備份」存到雲端硬碟或傳給自己。還原時一律以副本加入，不會覆蓋或刪除現有文件。</p>
     <div class="mobile-backup-actions">
       <button type="button" data-backup-export>匯出備份</button>
       <button type="button" data-backup-list>從自動備份還原…</button>
@@ -90,15 +89,14 @@ export function mountMobileBackupSection(container, {
     }
   }
 
-  const restoreAsCopies = (backup, why) => {
+  const restore = backup => {
     const count = backupDocuments(backup.entries).length
     const label = formatBackupStamp(backup.createdAt)
-    if (!confirm(`${why}要把 ${label} 的備份（${count} 份文件）以副本加入嗎？現有文件不會被覆蓋。`)) return
+    if (!confirm(`要把 ${label} 的備份（${count} 份文件）以副本加入嗎？現有文件不會被覆蓋。`)) return
     const changedDocIds = []
     const result = store.restoreAsCopies(backup, { onCopy: doc => changedDocIds.push(doc.id) })
     announceRestore(result, changedDocIds)
   }
-  const restore = backup => restoreFromScreen(backup, { store, confirm, say, windowRef, otherwise: why => restoreAsCopies(backup, why) })
 
   section.querySelector('[data-backup-export]').addEventListener('click', () => run(async () => {
     say('正在準備備份檔…', 'progress')
@@ -127,7 +125,7 @@ export function mountMobileBackupSection(container, {
           say('這份備份讀不出來，請選另一份。', 'error')
           return
         }
-        await restore(backup)
+        restore(backup)
       }))
       row.append(button)
       list.append(row)
@@ -146,7 +144,7 @@ export function mountMobileBackupSection(container, {
       say('這不是 MindFlow 的備份檔，或檔案已損壞。', 'error')
       return
     }
-    await restore(backup)
+    restore(backup)
   }))
 
   return section

@@ -394,12 +394,8 @@ export function createMobileBackupStore({
     let restored = 0
     let unchanged = 0
     let skipped = 0
-    // 內容還在、清單上卻看不到的，不算「已經有」（整份放回來放到一半就被關掉）：照樣加一份，他才拿得到
-    let index = null
-    try { index = JSON.parse(storage.getItem(DOCUMENT_INDEX_KEY)) } catch { /* 目錄壞了：當作都不在清單上 */ }
-    const listed = new Set([index?.docs, index?.trash].flatMap(rows => (Array.isArray(rows) ? rows : [])).map(row => row?.id))
     for (const { key, raw, document } of backupDocuments(backup.entries)) {
-      if (storage.getItem(key) === raw && listed.has(document.id)) {
+      if (storage.getItem(key) === raw) {
         unchanged += 1
         continue
       }
