@@ -629,6 +629,34 @@ def history_write_fails(p, label):
     check(f'{label}_stored', got == {'ok': True} and p.saved('b') == '乙', (got, repr(p.saved('b'))))
 
 
+def leave_with_drafts(p, label):
+    """拆開版外審 7-2、7-3：雙擊別的 .mindflow 檔要換頁之前，框裡還沒收下的字不能丟掉"""
+    ask = "async () => window.__mindflowFlushLocal()"
+    p.page.locator(p.q('b')).click()
+    p.act('insertChild')
+    p.page.keyboard.insert_text('子')
+    p.page.keyboard.press('Enter')
+    p.wait()
+    p.act('insertNote')
+    p.page.locator('[data-note-editor]').fill('DRAFT871')
+    p.act('undo'); p.act('undo')
+    got = p.page.evaluate(ask)
+    check(f'{label}_note_of_removed_node_stays', got == {'ok': False, 'why': 'note'}, got)
+    p.act('redo'); p.act('redo')
+    got = p.page.evaluate(ask)
+    kept = p.page.evaluate("() => localStorage.getItem('mindflow.doc.doc').includes('DRAFT871')")
+    check(f'{label}_note_saved_once_back', got == {'ok': True} and kept, (got, kept))
+    p.page.locator('[data-note-editor]').fill('不要了')
+    for _ in range(4):
+        p.act('undo')
+    p.page.locator('[data-note-close]').click()
+    got = p.page.evaluate(ask)
+    check(f'{label}_closed_note_does_not_trap', got == {'ok': True}, got)
+    p.act('formula')
+    p.wait()
+    check(f'{label}_formula_is_a_dialog', p.page.locator('dialog[open]').count() == 1)
+
+
 def nearly_full(p, label):
     """丙版外審 1：空間快滿時開圖不能多寫東西，擠掉接著打的字或歷史版本"""
     p.page.goto(URL + '/index.html')
@@ -906,7 +934,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (enter_does_not_push_back, ('pc',)), (unchanged_does_not_delay, ('pc',)), (no_extra_save, ('pc',)), (double_click_after_first_key, ('pc',)), (double_click_keeps, ('pc',)), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (leave_with_drafts, ('pc',)), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (double_click_whole, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 

@@ -41,6 +41,7 @@ test('讀檔：太大、找不到、是資料夾都講清楚；上限跟匯入�
 
 function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0, crashed = false } = {}) {
   const log = []
+  const details = []
   const contents = new EventEmitter()
   contents.isDestroyed = () => false
   contents.isCrashed = () => crashed
@@ -60,9 +61,9 @@ function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true 
     }
   }, readyAfterMs)
   const window = { isDestroyed: () => false, webContents: contents, loadURL: async next => { url = next; log.push(['load', next]) } }
-  const dialog = { showMessageBox: async (_window, options) => { log.push(['tell', options.message]); return { response: 0 } } }
+  const dialog = { showMessageBox: async (_window, options) => { log.push(['tell', options.message]); details.push(options.detail); return { response: 0 } } }
   const opener = createFileOpener({ getWindow: () => window, homeUrl: HOME, dialog, timeoutMs: 200 })
-  return { log, opener, setUrl: next => { url = next } }
+  return { log, details, opener, setUrl: next => { url = next } }
 }
 
 test('開機完成前先排著；開時先存好、回首頁、再匯入', async t => {
@@ -140,6 +141,38 @@ test('頁面沒有明確說存好了就不換頁；頁面已經當掉才直接�
   crashed.opener.start()
   await crashed.opener.request(file)
   assert.deepEqual(crashed.log, [['load', HOME], ['open', '甲.mindflow']])
+})
+
+test('小視窗開著、備註收不進去都不換頁，而且講得出是哪一樣（拆開版外審 7-2、7-3）', async t => {
+  const file = join(await folder(t), '甲.mindflow')
+  await writeFile(file, '{}')
+  // 真的把送進頁面的那段程式跑一次：小視窗開著就不會去問存檔
+  const ask = async (open, flush) => {
+    const contents = new EventEmitter()
+    let script
+    contents.getURL = () => HOME
+    contents.executeJavaScript = async code => { script ??= code; return { ok: false } }
+    const opener = createFileOpener({ getWindow: () => ({ isDestroyed: () => false, webContents: contents, loadURL: async () => {} }), homeUrl: HOME, dialog: { showMessageBox: async () => {} }, timeoutMs: 200 })
+    opener.start()
+    await opener.request(file)
+    const page = flush ? { __mindflowFlushLocal: flush } : {}
+    const result = await new Function('window', 'document', `return ${script}`)(page, { querySelector: selector => (selector === 'dialog[open]' ? open : null) })
+    return result
+  }
+  let asked = 0
+  const stored = () => { asked += 1; return { ok: true } }
+  assert.deepEqual(await ask({}, stored), { ok: false, why: 'dialog' })
+  assert.deepEqual(await ask({}, null), { ok: false, why: 'dialog' })
+  assert.equal(asked, 0)
+  assert.deepEqual(await ask(null, stored), { ok: true })
+  assert.deepEqual(await ask(null, null), { ok: true })
+  for (const [why, said] of [['dialog', /小視窗還開著/u], ['note', /備註還沒存進去/u], ['別的', /還沒存好/u]]) {
+    const app = fakeApp({ flush: { ok: false, why } })
+    app.opener.start()
+    await app.opener.request(file)
+    assert.deepEqual(app.log, ['flush', ['tell', '「甲.mindflow」先沒有打開']])
+    assert.match(app.details[0], said)
+  }
 })
 
 test('安裝檔登記 .mindflow 用現有圖示，新模組有打包進去', () => {

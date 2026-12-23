@@ -205,9 +205,9 @@ export class EditController {
   keepSoFar() {
     const { id, textElement } = this.session
     const picked = selectedLetters(textElement)
-    // start() 會整格選著。整格就這一個詞、點在沒有字的地方、找不回那個詞的時候就停在這裡，跟以前一樣
+    // start() 會整格選著。看得見的就這一個詞、點在沒有字的地方、找不回那個詞的時候就停在這裡，跟以前一樣
     if (!this.start(id) || !picked) return
-    const solid = text => text.replace(/[\s\u200b]/gu, '')
+    const solid = text => text.replace(/[\s\p{Z}\p{C}\p{DI}]/gu, '')
     const word = solid(picked.text)
     if (word && word !== solid(this.session.textElement.textContent)) selectLetters(this.session.textElement, picked)
     this.captureRange()

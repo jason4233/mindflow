@@ -11,10 +11,16 @@ const STORE_TIMEOUT_MS = 5_000
 const LOAD_TIMEOUT_MS = 15_000
 // 頁面載完之後程式還要跑起來，匯入的功能才會掛上去
 const READY_TIMEOUT_MS = 10_000
-// 編輯器才有這個入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
-const FLUSH_SCRIPT = `window.__mindflowFlushLocal
+// 小視窗開著（插入連結、公式、同步設定）：裡面打的字還沒按確定，換頁就沒了，先不換。
+// 編輯器才有存檔的入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
+const FLUSH_SCRIPT = `document.querySelector('dialog[open]') ? { ok: false, why: 'dialog' } : window.__mindflowFlushLocal
   ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } })
   : { ok: !document.querySelector('.mind-node') }`
+
+const WHY = {
+  dialog: '有一個小視窗還開著。先按完或關掉它，再雙擊一次。',
+  note: '有一則備註還沒存進去：它的節點不在了，或正在演示。按「復原」把節點找回來、離開演示，或關掉備註，再雙擊一次。'
+}
 
 /** argv 第一個是執行檔本身；開關（-- 開頭）和其他東西一律不理。 */
 export function mindflowFileFromArgv(argv, cwd = process.cwd()) {
@@ -41,14 +47,15 @@ export async function readMindflowFile(path, { maxBytes = MAX_OPEN_BYTES } = {})
   }
 }
 
-/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好；頁面已經當掉就沒有東西可以等。 */
-async function pageStored(window, timeoutMs) {
-  if (window.webContents.isCrashed?.()) return true
+/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好（回要跟他說的話）；頁面已經當掉就沒有東西可以等。 */
+async function reasonToStay(window, timeoutMs) {
+  if (window.webContents.isCrashed?.()) return null
+  const unsaved = '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。'
   let timer
-  const timeout = new Promise(done => { timer = setTimeout(() => done(false), timeoutMs) })
+  const timeout = new Promise(done => { timer = setTimeout(() => done(unsaved), timeoutMs) })
   const flush = window.webContents.executeJavaScript(FLUSH_SCRIPT, true).then(
-    result => result?.ok === true,
-    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return false }
+    result => result?.ok === true ? null : WHY[result?.why] || unsaved,
+    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return unsaved }
   )
   return Promise.race([flush, timeout]).finally(() => clearTimeout(timer))
 }
@@ -77,9 +84,8 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
     const file = await readMindflowFile(path)
     if (file.error) return void await tell(window, file.error)
     // 目前開著的圖先存好（含打到一半的字）；存不好就留在原地
-    if (!await pageStored(window, timeoutMs)) {
-      return void await tell(window, `「${file.name}」先沒有打開`, '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。')
-    }
+    const reason = await reasonToStay(window, timeoutMs)
+    if (reason) return void await tell(window, `「${file.name}」先沒有打開`, reason)
     if (window.webContents.getURL().split(/[?#]/u)[0] !== homeUrl) await window.loadURL(homeUrl)
     const next = waitForLoad(window.webContents)
     const input = JSON.stringify(JSON.stringify({ name: file.name, text: file.text }))
