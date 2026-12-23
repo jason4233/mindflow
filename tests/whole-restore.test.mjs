@@ -598,6 +598,7 @@ test('舊手機的自動歷史版本不帶過來：之後一直改大張的，�
   backup.entries['mindflow.history.a'] = JSON.stringify(Array.from({ length: 30 }, (_, index) => ({ ...big, id: `snap-${index}`, document: { ...big.document, note: 'x'.repeat(80_000) } })))
   const phone = world.device('新手機')
   let page = await home(phone)
+  phone.storageQuota = FULL
   assert.match(await restoreFile(page, JSON.stringify(backup)), WHOLE)
   assert.deepEqual([...phone.storage.memory.keys()].filter(key => key.startsWith('mindflow.history.')), [])
   for (let count = 0; count < 13; count += 1) {
