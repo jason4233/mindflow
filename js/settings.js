@@ -66,8 +66,8 @@ export function initializeSyncSettings({ trigger = null, statusHost = null } = {
   if (!controller) controller = createSyncSettingsController()
   if (trigger && !boundTriggers.has(trigger)) {
     boundTriggers.add(trigger)
-    trigger.setAttribute('aria-label', '同步設定')
-    trigger.title = '同步設定'
+    trigger.setAttribute('aria-label', '同步設定與外觀')
+    trigger.title = '同步設定與外觀'
     trigger.addEventListener('click', controller.open)
   }
   if (statusHost) controller.attachStatus(statusHost)
@@ -414,9 +414,16 @@ function createDialog() {
   dialog.innerHTML = `
     <form method="dialog" data-sync-form novalidate>
       <header>
-        <div><small>MindFlow Cloud Sync</small><h2 id="sync-settings-title">同步設定</h2></div>
+        <div><small>MindFlow Cloud Sync</small><h2 id="sync-settings-title">同步設定與外觀</h2></div>
         <button type="button" data-sync-close aria-label="關閉同步設定">×</button>
       </header>
+      <fieldset class="ui-theme-row" data-ui-theme-row>
+        <legend>外觀</legend>
+        <label><input type="radio" name="ui-theme" value="system">跟系統一樣</label>
+        <label><input type="radio" name="ui-theme" value="light">淺色</label>
+        <label><input type="radio" name="ui-theme" value="dark">深色</label>
+        <small class="sync-field-hint">只換按鈕和面板的顏色；心智圖本身和匯出的圖不會變。</small>
+      </fieldset>
       <section class="sync-web-notice" data-sync-web hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 17h10M9 21h6M5 3h14v14H5z"/></svg>
         <div><h3>同步僅桌面版與手機 App</h3><p>Web 版仍會保留所有本機功能。請開啟 MindFlow 桌面版或手機 App，再連接 GitHub 私有 repo。</p></div>
@@ -463,6 +470,11 @@ function createDialog() {
   dialog.querySelectorAll('[data-sync-close]').forEach(button => {
     button.addEventListener('click', () => dialog.close())
   })
+  // 外觀一按就換、就記住，不用按「儲存設定」
+  const themeRow = dialog.querySelector('[data-ui-theme-row]')
+  themeRow.addEventListener('change', event => globalThis.mindflowTheme?.set?.(event.target.value))
+  const current = themeRow.querySelector(`[value="${globalThis.mindflowTheme?.get?.() || 'system'}"]`)
+  if (current) current.checked = true
   document.body.append(dialog)
   return dialog
 }

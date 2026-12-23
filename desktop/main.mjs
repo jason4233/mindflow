@@ -20,6 +20,7 @@ import {
   restoreScriptOutcome,
   writeMindflowBackup
 } from './backup-store.mjs'
+import { createFileOpener, mindflowFileFromArgv } from './open-file.mjs'
 import { newStoreEpoch } from './sync-plan.mjs'
 import {
   discoverLegacyOrigins,
@@ -76,6 +77,8 @@ let syncIpcRegistration = null
 let pairingIpcRegistration = null
 let allowWindowClose = false
 let closeInProgress = false
+// 雙擊 .mindflow 檔：開機救援做完才真的開（見 launch 最後面）
+const fileOpener = createFileOpener({ getWindow: () => (closeInProgress ? null : mainWindow), homeUrl: APP_START_URL, dialog })
 
 function rendererStorageScript({ flush = false } = {}) {
   return `(() => {
@@ -416,17 +419,21 @@ async function launch() {
 
   // startup sync 必須在 legacy migration 與 backup restore 都完成後才可讀 renderer。
   syncEngine.start({ startup: true })
+  fileOpener.start()
   void initUpdater(mainWindow).catch(() => {})
 }
 
 // 第二個實例會用同一份 localStorage 與同一組備份檔，兩邊各寫各的必然互相覆蓋；只准一個。
-if (!app.requestSingleInstanceLock()) {
+// 第二次啟動的參數原樣交給第一個（Chromium 傳的 argv 會被插東西、換順序）
+if (!app.requestSingleInstanceLock({ argv: process.argv, cwd: process.cwd() })) {
   app.quit()
 } else {
-  app.on('second-instance', () => {
+  app.on('second-instance', (_event, argv, cwd, data) => {
+    void fileOpener.request(mindflowFileFromArgv(data?.argv ?? argv, data?.cwd ?? cwd))
     if (!mainWindow || mainWindow.isDestroyed()) return
     bringWindowToFront(mainWindow)
   })
+  void fileOpener.request(mindflowFileFromArgv(process.argv))
 
   app.whenReady()
     .then(launch)

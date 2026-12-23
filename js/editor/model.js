@@ -36,6 +36,10 @@ export const NODE_STYLE_KEYS = Object.freeze([
   'radius', 'align', 'lineHeight', 'lineColor', 'lineWidth', 'lineStyle'
 ])
 
+// 節點間距能存的範圍；各版型滑桿的下限在側欄（sidepanel.js）
+export const SPACING_MIN = -30
+export const SPACING_MAX = 200
+
 const DEFAULT_WATERMARK = Object.freeze({
   enabled: false,
   text: 'MindFlow',
@@ -193,8 +197,8 @@ export function normalizeDoc(input = {}) {
         opacity: finiteNumber(watermarkSource.opacity ?? legacyRootToken.watermarkOpacity, DEFAULT_WATERMARK.opacity, 0, 100),
         size: finiteNumber(watermarkSource.size ?? legacyRootToken.watermarkSize, DEFAULT_WATERMARK.size, 10, 48)
       },
-      spacingH: finiteNumber(canvas.spacingH ?? legacyRootToken.spacingH, 30, 10, 80),
-      spacingV: finiteNumber(canvas.spacingV ?? legacyRootToken.spacingV, 30, 10, 80)
+      spacingH: finiteNumber(canvas.spacingH ?? legacyRootToken.spacingH, 30, SPACING_MIN, SPACING_MAX),
+      spacingV: finiteNumber(canvas.spacingV ?? legacyRootToken.spacingV, 30, SPACING_MIN, SPACING_MAX)
     }
   }
 }

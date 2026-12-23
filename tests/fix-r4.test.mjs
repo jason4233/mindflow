@@ -81,7 +81,7 @@ test('手機：複製後打開另一張圖再貼，也貼得上', async () => {
 
 test('手機：什麼都沒複製過就按貼上，講得出該怎麼做；電腦講的是 Ctrl+V', async () => {
   sessionStorage.clear()
-  for (const [isPhone, words] of [[true, /鍵盤上的剪貼簿貼上/u], [false, /Ctrl\+V/u]]) {
+  for (const [isPhone, words] of [[true, /長按文字框按「貼上」/u], [false, /Ctrl\+V/u]]) {
     phone = isPhone
     const { doc, selection, controller } = open()
     selection.set(['b']); controller.paste(); await settle()

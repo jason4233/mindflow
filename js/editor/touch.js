@@ -328,6 +328,12 @@ export function initTouchGestures(ctx) {
     event.stopImmediatePropagation()
   }
 
+  // 甩動畫布時瀏覽器仍把它當成捲動，下一次點按會被拿去「停住捲動」；要用非 passive 的 touchmove 擋掉。
+  // 只擋畫布手勢有接手的手指（打字中的文字框不在 pointers 裡）。
+  const blockScroll = event => { if (pointers.size && event.cancelable) event.preventDefault() }
+  // 按著的元素中途被重畫拿掉，事件就傳不到畫布，所以元素本身也要聽
+  const onTouchStart = event => event.target.addEventListener('touchmove', blockScroll, { passive: false })
+
   // 系統自己的長按選單會搶在放開前跳出來
   const onNativeContextMenu = event => {
     if (event.mindflowTouchGesture || ![...pointers.values()].some(pointer => pointer.nodeId || pointer.mode !== 'pending')) return
@@ -348,6 +354,8 @@ export function initTouchGestures(ctx) {
   window.addEventListener('contextmenu', onNativeContextMenu, true)
   document.addEventListener('click', onClickCapture, true)
   document.addEventListener('dblclick', onDoubleClickCapture, true)
+  canvas.addEventListener('touchstart', onTouchStart, { passive: true })
+  canvas.addEventListener('touchmove', blockScroll, { passive: false })
 
   return () => {
     for (const pointer of pointers.values()) release(pointer)
@@ -358,6 +366,8 @@ export function initTouchGestures(ctx) {
     window.removeEventListener('contextmenu', onNativeContextMenu, true)
     document.removeEventListener('click', onClickCapture, true)
     document.removeEventListener('dblclick', onDoubleClickCapture, true)
+    canvas.removeEventListener('touchstart', onTouchStart)
+    canvas.removeEventListener('touchmove', blockScroll)
     canvas.style.touchAction = previousTouchAction
     document.documentElement.classList.remove('mindflow-touch')
     document.body?.classList.remove('mindflow-touch')
@@ -435,7 +445,8 @@ function isTouchEnvironment() {
 function isIgnoredTouchTarget(target) {
   // 節點裡面的東西（收合鈕、備註、圖片、寬度把手）滑過去一樣是移動畫面，只有正在打字的文字框交給瀏覽器
   // 電腦版選取節點後文字框只是預備打字（is-armed），還不是在打字
-  const editable = target.closest?.('[contenteditable="true"]')
+  // 打字中的節點整顆都算文字框：手指常壓在字的上下左右內距上
+  const editable = target.closest?.('[contenteditable="true"], .mind-node.is-editing')
   if (editable && !editable.closest('.mind-node.is-armed')) return true
   if (target.closest?.('.mind-node')) return false
   return Boolean(target.closest?.(

@@ -20,7 +20,10 @@ export async function readFreemind(bytes) {
       ...kids(element, 'hook').filter(hook => /NodeNote/.test(attr(hook, 'NAME') || '')).map(hook => kid(hook, 'text'))].map(part => htmlText(part))
     const note = { text: extra.map(part => part.text).filter(Boolean).join('\n'), images: extra.flatMap(part => part.images) }
     const position = attr(element, 'POSITION')
-    const label = (attr(element, 'TEXT') || body.text).slice(0, 20)
+    // TEXT 空的或只有空白、而標題寫在 richcontent 的檔：用真正的標題
+    const own = attr(element, 'TEXT')
+    const title = own?.trim() ? own : body.text || own || ''
+    const label = title.slice(0, 20)
     // 節點只放得下一張檔案裡自帶的圖；其他的、外部路徑的、備註裡的逐一列出
     const picture = body.images.find(source => /^data:image\//.test(source))
     const rest = [...body.images]
@@ -37,7 +40,7 @@ export async function readFreemind(bytes) {
     if (kid(element, 'cloud')) dropped.push(`雲形外框：節點「${label}」`)
     return {
       key,
-      text: attr(element, 'TEXT') ?? body.text,
+      text: title,
       notes: note.text || null,
       link: link || body.links[0] || null,
       collapsed: attr(element, 'FOLDED') === 'true',

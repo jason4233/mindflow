@@ -3,6 +3,7 @@
  */
 import { getLayoutBounds } from './layout.js'
 import { buildMapContext, walkNodes } from './model.js'
+import { rememberPreference } from './preference.js'
 import { registerOverlay } from './render.js'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
@@ -69,7 +70,7 @@ class MinimapController {
     this.panel.hidden = !next
     this.toggleButton.classList.toggle('is-active', next)
     this.toggleButton.setAttribute('aria-pressed', String(next))
-    localStorage.setItem(STORAGE_KEY, String(next))
+    rememberPreference(() => localStorage.setItem(STORAGE_KEY, String(next)))
     if (next && this.latestContext) this.draw(this.latestContext)
     return next
   }

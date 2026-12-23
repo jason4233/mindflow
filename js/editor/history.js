@@ -1,6 +1,8 @@
 /**
  * 文件歷史版本：顯示 localStorage 快照、唯讀預覽，並以 command 可逆還原。
  */
+import { isStructures } from './gamma-state.js'
+import { isTypingField } from './text-press.js'
 import {
   createDocumentSnapshot,
   createDocumentThumbnail,
@@ -10,13 +12,28 @@ import { registerAction, runAction } from './actions.js'
 import { normalizeDoc, structuredCloneSafe, walkNodes } from './model.js'
 import { createPanZoom, createViewerDialog } from './image-viewer.js'
 import { diffVersion } from './version-diff.js'
+import { NAMED_LIMIT, NAME_LENGTH, listNamedVersions, removeNamedVersion, saveNamedVersion } from './named-versions.mjs'
 import { documentToSvg } from '../io/export.js'
 
-export function createRestoreSnapshotCommand(doc, snapshotDocument) {
+// 局部版型不在版本的文件裡：有當時的紀錄就照當時的；沒有（舊版本）照現在的，不能因為版本裡沒有就當成要清掉
+function applyStructures(root, structures) {
+  if (!isStructures(structures)) return runAction('fillStructures', root)
+  walkNodes(root, node => {
+    if (structures[node.id]) (node.style ||= {}).structure = structures[node.id]
+    else delete node.style?.structure
+  })
+}
+
+function structuresOf(root) {
+  const found = {}
+  walkNodes(root, node => { if (node.style?.structure) found[node.id] = node.style.structure })
+  return found
+}
+
+export function createRestoreSnapshotCommand(doc, snapshotDocument, structures = null) {
   const next = structuredCloneSafe(snapshotDocument)
   next.id = doc.id
-  // 局部佈局只記在本機、不在版本裡：還原之後照現在的，不能因為版本裡沒有就當成要清掉
-  if (next.root) runAction('fillStructures', next.root)
+  if (next.root) applyStructures(next.root, structures)
   let previous = null
   let restored = null
 
@@ -77,6 +94,19 @@ function createHistoryPanel(ctx) {
   const close = iconButton('×', '關閉歷史版本')
   header.append(heading, close)
 
+  const saveBar = document.createElement('div')
+  saveBar.className = 'history-save'
+  const nameInput = document.createElement('input')
+  nameInput.type = 'text'
+  nameInput.maxLength = NAME_LENGTH
+  nameInput.placeholder = '幫這個版本取名字'
+  nameInput.setAttribute('aria-label', '版本名稱')
+  const save = document.createElement('button')
+  save.type = 'button'
+  save.className = 'phasec-primary-button'
+  save.textContent = '存一個版本'
+  saveBar.append(nameInput, save)
+
   const body = document.createElement('div')
   body.className = 'history-panel__body'
   const list = document.createElement('div')
@@ -99,9 +129,14 @@ function createHistoryPanel(ctx) {
   restore.type = 'button'
   restore.className = 'phasec-primary-button'
   restore.textContent = '還原此版本'
-  preview.append(previewImage, previewMeta, view, restore)
+  const remove = document.createElement('button')
+  remove.type = 'button'
+  remove.className = 'history-preview__remove'
+  remove.textContent = '刪掉這個版本'
+  remove.hidden = true
+  preview.append(previewImage, previewMeta, view, restore, remove)
   body.append(list, preview)
-  panel.append(header, body)
+  panel.append(header, saveBar, body)
   document.body.append(panel)
 
   let snapshots = []
@@ -111,6 +146,10 @@ function createHistoryPanel(ctx) {
     const snapshot = snapshots.find(item => item.id === id)
     if (!snapshot) return
     selectedId = id
+    previewImage.hidden = view.hidden = restore.hidden = false
+    remove.hidden = !snapshot.name
+    remove.textContent = '刪掉這個版本'
+    delete remove.dataset.armed
     for (const button of list.querySelectorAll('[data-snapshot-id]')) {
       const selected = button.dataset.snapshotId === id
       button.classList.toggle('is-selected', selected)
@@ -118,13 +157,14 @@ function createHistoryPanel(ctx) {
     }
     const svg = createDocumentThumbnail(snapshot.document)
     previewImage.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
-    previewMeta.textContent = `${formatDateTime(snapshot.createdAt)} · ${snapshot.nodeCount} 個節點`
+    previewMeta.textContent = `${snapshot.name ? `${snapshot.name} · ` : ''}${formatDateTime(snapshot.createdAt)} · ${snapshot.nodeCount} 個節點`
     restore.disabled = false
     view.disabled = false
   }
 
   const refresh = () => {
-    snapshots = listDocumentSnapshots(ctx.doc.id)
+    snapshots = [...listNamedVersions(ctx.doc.id), ...listDocumentSnapshots(ctx.doc.id)]
+      .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt))
     list.replaceChildren()
     if (snapshots.length === 0) {
       const empty = document.createElement('p')
@@ -133,9 +173,11 @@ function createHistoryPanel(ctx) {
       list.append(empty)
       selectedId = null
       previewImage.removeAttribute('src')
-      previewMeta.textContent = ''
+      previewImage.hidden = view.hidden = restore.hidden = true
+      previewMeta.textContent = '還沒有版本'
       restore.disabled = true
       view.disabled = true
+      remove.hidden = true
       return
     }
 
@@ -150,6 +192,14 @@ function createHistoryPanel(ctx) {
       time.textContent = formatDateTime(snapshot.createdAt)
       const count = document.createElement('span')
       count.textContent = `${snapshot.nodeCount} 個節點`
+      if (snapshot.name) {
+        button.classList.add('is-named')
+        const name = document.createElement('b')
+        name.textContent = snapshot.name
+        const tag = document.createElement('em')
+        tag.textContent = '自己存的'
+        button.append(tag, name)
+      }
       button.append(time, count)
       button.addEventListener('click', () => { select(snapshot.id); openPreview() })
       fragment.append(button)
@@ -164,6 +214,49 @@ function createHistoryPanel(ctx) {
   }
 
   close.addEventListener('click', hide)
+
+  let saving = false
+  const saveNamed = async () => {
+    if (saving) return
+    saving = true
+    try {
+      // 打到一半的字先收進目前這份，版本裡才會有
+      if (ctx.flushLocal && !(await ctx.flushLocal()).ok) {
+        ctx.notify?.('目前的內容還沒存好，先不存版本。請處理上方的提示再試一次。')
+        return
+      }
+      const result = saveNamedVersion(ctx.doc, nameInput.value)
+      if (!result.ok) {
+        ctx.notify?.(result.reason === 'full'
+          ? `自己存的版本最多 ${NAMED_LIMIT} 個，請先刪掉一個再存。`
+          : '空間不夠，這個版本沒有存下來。')
+        return
+      }
+      nameInput.value = ''
+      selectedId = result.version.id
+      refresh()
+      ctx.notify?.(`已存版本「${result.version.name}」`)
+    } finally {
+      saving = false
+    }
+  }
+  save.addEventListener('click', () => void saveNamed())
+  nameInput.addEventListener('keydown', event => {
+    // 注音選字中的 Enter 是選字，不是存檔
+    if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229) return
+    event.preventDefault()
+    void saveNamed()
+  })
+  // 刪除要按兩下：第一下只改字
+  remove.addEventListener('click', () => {
+    if (!remove.dataset.armed) {
+      remove.dataset.armed = 'true'
+      remove.textContent = '再按一次就刪掉'
+      return
+    }
+    removeNamedVersion(ctx.doc.id, selectedId)
+    refresh()
+  })
 
   const restoreSnapshot = async snapshot => {
     // 打到一半的字先收進目前這份、存好，才換成舊版。
@@ -180,7 +273,7 @@ function createHistoryPanel(ctx) {
       ctx.notify?.('這台裝置的儲存空間不夠，沒辦法先替目前的內容留一版，所以沒有還原。請先匯出備份、刪掉不需要的文件，再試一次。')
       return
     }
-    const restored = ctx.manager.execute(createRestoreSnapshotCommand(ctx.doc, snapshot.document))
+    const restored = ctx.manager.execute(createRestoreSnapshotCommand(ctx.doc, snapshot.document, snapshot.structures || runAction('versionStructures', snapshot.createdAt) || null))
     if (!restored) {
       ctx.notify?.('這個版本和目前的內容一樣，不用還原。')
       return
@@ -188,7 +281,7 @@ function createHistoryPanel(ctx) {
     ctx.selection.set([ctx.doc.root.id])
     panel.hidden = true
     ctx.elements?.canvas.focus({ preventScroll: true })
-    ctx.notify?.('已還原歷史版本，可使用 Ctrl+Z 復原')
+    ctx.notify?.('已還原歷史版本，按「復原」可以回到原本')
   }
 
   let versionPreview = null
@@ -201,7 +294,7 @@ function createHistoryPanel(ctx) {
   view.addEventListener('click', () => openPreview())
   restore.addEventListener('click', () => openPreview({ confirm: true }))
   document.addEventListener('keydown', event => {
-    if (!panel.hidden && event.key === 'Escape') {
+    if (!panel.hidden && event.key === 'Escape' && !event.isComposing && event.keyCode !== 229 && !isTypingField(event.target)) {
       event.preventDefault()
       event.stopPropagation()
       hide()
@@ -212,7 +305,8 @@ function createHistoryPanel(ctx) {
     open() {
       refresh()
       panel.hidden = false
-      close.focus()
+      close.focus({ preventScroll: true })
+      window.dispatchEvent(new CustomEvent('mindflow:panelopen'))
     },
     close: hide,
     toggle() {
@@ -298,6 +392,9 @@ function createVersionPreview(ctx, restoreSnapshot) {
       snapshot = next
       const version = normalizeDoc(structuredCloneSafe(snapshot.document))
       const current = normalizeDoc(structuredCloneSafe(ctx.doc))
+      // 分支排法不在 normalizeDoc 保留的欄位裡：兩份都補回去才比得出來，圖也照那個版本畫
+      applyStructures(version.root, snapshot.structures || runAction('versionStructures', snapshot.createdAt) || null)
+      applyStructures(current.root, structuresOf(ctx.doc.root))
       const diff = diffVersion(version, current)
       const when = formatDateTime(snapshot.createdAt)
       let count = 0
@@ -313,7 +410,7 @@ function createVersionPreview(ctx, restoreSnapshot) {
       part('removed').textContent = diff.removed.length
         ? `－ 現在有、這個版本沒有：${names}${diff.removed.length > 8 ? ` 等 ${diff.removed.length} 個` : ''}`
         : ''
-      part('question').textContent = `要用 ${when} 的版本取代目前的內容嗎？目前的內容會先自動留一份版本，還原後按一次復原（Ctrl+Z）就回到現在。`
+      part('question').textContent = `要用 ${when} 的版本取代目前的內容嗎？目前的內容會先自動留一份版本，還原後按一次「復原」就回到現在。`
       confirmBar.hidden = !confirm
       dialog.show()
       draw(version, diff)

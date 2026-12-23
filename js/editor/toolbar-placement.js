@@ -2,6 +2,8 @@
  * 文字工具列的擺放：上方優先，擋到節點就放下方，再不行往外找最少遮擋的位置。
  * placeToolbar 只算座標（畫布內螢幕座標 {x, y, w, h}，不碰 DOM）；placeNextToNode 量 DOM 後套用。
  */
+import { caretRect, settledOffset } from './live-size.js'
+
 const GAP = 10
 const REACH = 8 * 24 // 上下最多往外找幾步
 
@@ -68,18 +70,29 @@ export function placeNextToNode(toolbar, nodeElement, nodesLayer) {
   // 手機軟鍵盤蓋住的那段不算可用範圍。
   const visible = window.visualViewport
   const bottom = Math.min(canvas.clientHeight, visible ? visible.offsetTop + visible.height - canvasRect.top : Infinity)
-  const area = { x: 8, y: 64, w: panelLeft - 16, h: bottom - 72 }
+  // 窄視窗的頂部工具列有兩排：從它下面開始算
+  const header = document.querySelector('#editor-toolbar')?.getBoundingClientRect()
+  const top = Math.max(64, header?.height ? header.bottom - canvasRect.top + 8 : 0)
+  const area = { x: 8, y: top, w: panelLeft - 16, h: bottom - top - 8 }
   toolbar.style.maxWidth = `${area.w}px`
   // 畫布平移可能還在過渡中：用節點框加上尚未走完的位移算出最終位置。
   const world = nodeElement.closest('.world')
   const settled = settledOffset(world)
   const local = rect => ({ x: rect.left - canvasRect.left + settled.x, y: rect.top - canvasRect.top + settled.y, w: rect.width, h: rect.height })
-  const node = local(nodeElement.getBoundingClientRect())
+  let node = local(nodeElement.getBoundingClientRect())
   const size = { w: toolbar.offsetWidth, h: toolbar.offsetHeight }
+  // 框大到上下都塞不下工具列時，只要讓開正在打的那一行
+  if (node.y - size.h - GAP < area.y && node.y + node.h + GAP + size.h > area.y + area.h) {
+    const caret = nodeElement.classList.contains('is-editing') && caretRect(nodeElement.querySelector('.mind-node__text'))
+    if (caret) node = { ...node, y: caret.top - canvasRect.top + settled.y, h: caret.height }
+  }
   const key = [node.x, node.y, node.w, node.h, size.w, size.h, area.w, area.h].map(Math.round).join()
   const last = placed.get(toolbar)
   if (last?.element === nodeElement && last.key === key) return
-  placed.set(toolbar, { element: nodeElement, key })
+  // 打字讓框變大變小時，原來的位置還貼著它、又沒蓋到它就不動，免得工具列一個字跳一下
+  const resized = last?.element === nodeElement && nodeElement.classList.contains('is-editing')
+    && (Math.round(node.w) !== last.w || Math.round(node.h) !== last.h) && [size.w, size.h, area.w, area.h].map(Math.round).join() === last.frame
+  placed.set(toolbar, { element: nodeElement, key, w: Math.round(node.w), h: Math.round(node.h), frame: [size.w, size.h, area.w, area.h].map(Math.round).join() })
   // 其他節點從版面座標換算（不逐個量 DOM），只留畫面附近的。
   const layer = local(nodesLayer.getBoundingClientRect())
   const zoom = node.w / (nodeElement.offsetWidth || node.w || 1)
@@ -96,15 +109,12 @@ export function placeNextToNode(toolbar, nodeElement, nodesLayer) {
     const rect = zoomControls.getBoundingClientRect()
     others.push({ x: rect.left - canvasRect.left, y: rect.top - canvasRect.top, w: rect.width, h: rect.height })
   }
+  if (resized) {
+    const box = { x: parseFloat(toolbar.style.left), y: parseFloat(toolbar.style.top), ...size }
+    const away = Math.max(node.y - (box.y + box.h), box.y - (node.y + node.h))
+    if (away >= GAP - 2 && away <= GAP + 30 && !others.some(other => overlap(box, other) > 0)) return
+  }
   const { x, y } = placeToolbar({ node, others, size, area })
   toolbar.style.left = `${x}px`
   toolbar.style.top = `${y}px`
-}
-
-// .world 正在做平移過渡時，「目標 transform」與「目前畫面上的 transform」的差。
-function settledOffset(world) {
-  if (!world?.classList.contains('is-revealing')) return { x: 0, y: 0 }
-  const target = new DOMMatrix(world.style.transform)
-  const current = new DOMMatrix(getComputedStyle(world).transform)
-  return { x: target.e - current.e, y: target.f - current.f }
 }

@@ -251,11 +251,6 @@
   cursor: not-allowed;
 }
 
-.soon-label {
-  font-size: 10px;
-  white-space: nowrap;
-}
-
 .nav-count {
   min-width: 24px;
   padding: 1px 7px;
@@ -553,6 +548,28 @@
   background: #fff;
   box-shadow: var(--shadow-float);
 }
+
+.card-menu__popover.is-up { top: auto; bottom: 43px; }
+/* 卡片浮起時自成一層：開著選單的那張要壓過旁邊和下面的卡片 */
+.document-card:has(.card-menu[open]) { position: relative; z-index: 5; }
+.card-menu__popover { overflow-y: auto; }
+
+.drop-import-hint {
+  position: fixed;
+  z-index: 1000;
+  inset: 10px;
+  display: grid;
+  place-items: center;
+  border: 3px dashed #f17e2e;
+  border-radius: 16px;
+  color: #9a4a0c;
+  background: rgb(255 247 237 / 88%);
+  font-size: 20px;
+  font-weight: 700;
+  pointer-events: none;
+}
+
+.drop-import-hint[hidden] { display: none; }
 
 .card-menu__popover button {
   min-height: 44px;
@@ -941,7 +958,6 @@
     min-width: 0;
   }
 
-  .sidebar-placeholder,
   .sidebar-library-card {
     display: none !important;
   }
@@ -1018,7 +1034,8 @@ html body.is-mobile-chrome.dashboard-page.is-searching .search-result { padding:
   html body.is-mobile-chrome.dashboard-page .global-search { grid-column: 2; grid-row: 1; }
 }
 html body.is-mobile-chrome.dashboard-page.is-searching .search-result__preview { display: none; }
-html body.is-mobile-chrome.dashboard-page .new-document-card { min-height: 64px; }
+html body.is-mobile-chrome.dashboard-page .new-document-card { min-height: 64px; grid-auto-flow: column; justify-content: center; gap: 12px; padding: 10px; }
+html body.is-mobile-chrome.dashboard-page .new-document-card svg { width: 44px; height: 44px; padding: 11px; }
 html body.is-mobile-chrome.dashboard-page .dashboard-drawer-backdrop { min-width: 0; touch-action: none; }
 /* 橫向鍵盤彈出後只剩兩百多像素：結果並排，才看得到兩筆 */
 @media (max-height: 500px) {

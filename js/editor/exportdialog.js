@@ -26,6 +26,7 @@ export function initializeExportDialog({ doc, getPositions, prepareExport }) {
   const existing = document.querySelector('[data-export-dialog]')
   if (existing) {
     registerAction('openExport', () => openDialog(existing))
+    registerAction('share', () => openDialog(existing))
     return existing
   }
 
@@ -201,14 +202,27 @@ export function initializeExportDialog({ doc, getPositions, prepareExport }) {
   submit.addEventListener('click', () => run(shareButton ? 'phone' : 'download'))
   shareButton?.addEventListener('click', () => run('share'))
 
-  registerAction('openExport', () => {
+  // 分享和匯出是同一個視窗、同一套產生檔案的流程。手機 App 的「分享」只留能傳給別人的格式和分享鈕。
+  const heading = dialog.querySelector('h2')
+  const eyebrow = dialog.querySelector('header small')
+  const open = sharing => {
+    const only = sharing && Boolean(shareButton)
+    heading.textContent = only ? '分享這張心智圖' : '選擇匯出格式'
+    eyebrow.textContent = only ? '分享' : '匯出文件'
+    for (const card of cards) card.hidden = only && !SHARE_FORMATS.includes(card.dataset.exportFormat)
+    submit.hidden = only
+    shareButton?.classList.toggle('is-primary', only)
+    if (only && !SHARE_FORMATS.includes(format)) selectFormat('png')
     openDialog(dialog)
     if (job) status.textContent = STILL_SAVING
     return true
-  })
+  }
+  registerAction('openExport', () => open(false))
+  registerAction('share', () => open(true))
   return dialog
 }
 
+const SHARE_FORMATS = ['png', 'jpg', 'mindflow']
 const SAVE_WAIT_MS = 60_000
 const STILL_SAVING = '上一份還在存…'
 const NO_NEWS = '還沒收到存檔結果，請到下載資料夾看看'

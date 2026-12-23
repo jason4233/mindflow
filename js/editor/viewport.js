@@ -3,6 +3,7 @@
  */
 import { isImeKey } from '../ime.js'
 import { getLayoutBounds } from './layout.js'
+import { isTextPress } from './text-press.js'
 
 const MIN_ZOOM = 0.2
 const OPEN_MIN_ZOOM = 0.7
@@ -58,7 +59,7 @@ export class ViewportController {
       event.preventDefault()
       event.stopImmediatePropagation()
     }, true)
-    this.canvas.addEventListener('contextmenu', event => event.preventDefault())
+    this.canvas.addEventListener('contextmenu', event => { if (!isTextPress(event)) event.preventDefault() })
     window.addEventListener('keydown', event => {
       if (event.code !== 'Space' || event.repeat || isImeKey(event)) return
       // 預備輸入中的節點文字是 contenteditable，語意仍是「選取」：按住空白鍵一樣能平移
@@ -213,7 +214,7 @@ export class ViewportController {
     return true
   }
 
-  setView({ panX = this.panX, panY = this.panY, zoom = this.zoom } = {}) {
+  setView({ panX = this.panX, panY = this.panY, zoom = this.zoom } = {}, options) {
     const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, Number(zoom)))
     const nextX = Number(panX)
     const nextY = Number(panY)
@@ -221,7 +222,7 @@ export class ViewportController {
     this.zoom = nextZoom
     this.panX = nextX
     this.panY = nextY
-    this.apply()
+    this.apply(options)
     return true
   }
 
@@ -273,6 +274,24 @@ export class ViewportController {
       return
     }
     show(fitted, box)
+  }
+
+  // 換版型後：放得下就整張看得到；要縮到字看不清楚才放得下時停在七成，把 focus 放中間。
+  showAll(positions, focus, margin) {
+    const width = this.canvas.clientWidth
+    const height = this.canvas.clientHeight
+    if (!positions.size || !width || !height || !this.initialPlacementDone) return false
+    const bounds = getLayoutBounds(positions)
+    const areaWidth = Math.max(1, width - margin.left - margin.right)
+    const areaHeight = Math.max(1, height - margin.top - margin.bottom)
+    const fitted = Math.min(1, areaWidth / Math.max(1, bounds.width), areaHeight / Math.max(1, bounds.height))
+    const zoom = Math.max(OPEN_MIN_ZOOM, fitted)
+    const target = fitted >= OPEN_MIN_ZOOM || !focus ? { x: bounds.minX, y: bounds.minY, w: bounds.width, h: bounds.height } : focus
+    return this.setView({
+      zoom,
+      panX: margin.left + areaWidth / 2 - (target.x + target.w / 2) * zoom,
+      panY: margin.top + areaHeight / 2 - (target.y + target.h / 2) * zoom
+    }, { animate: true })
   }
 
   // 選到畫面外的節點時把它帶進來。過渡用 CSS，不擋下一個按鍵；結束後再通知一次讓浮層對位。

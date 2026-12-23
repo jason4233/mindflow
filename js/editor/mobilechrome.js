@@ -52,6 +52,9 @@ export function initMobileChrome(ctx = {}) {
     })
     document.documentElement.classList.toggle('is-mobile-chrome', enabled)
     document.body?.classList.toggle('is-mobile-chrome', enabled)
+    // 手機沒有 Ctrl 鍵
+    const search = document.querySelector('#global-search-input')
+    if (search?.placeholder) search.placeholder = search.placeholder.replace('（Ctrl+K）', '') + (enabled ? '' : '（Ctrl+K）')
     editorChrome?.setEnabled(enabled)
     dashboardChrome?.setEnabled(enabled)
     updateKeyboardInset()

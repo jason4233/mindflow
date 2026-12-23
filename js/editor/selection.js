@@ -202,7 +202,7 @@ export class SelectionManager {
     const baseSelection = event.button === 0 && (event.ctrlKey || event.metaKey) ? new Set(this.ids) : new Set()
     this.frame = { start, current: start, baseSelection, pointerId: event.pointerId, exceeded: false }
     this.updateFrameVisual()
-    const edgeScroll = this.viewport && createEdgeScroll({ canvas: this.canvas, viewport: this.viewport })
+    const edgeScroll = this.viewport && createEdgeScroll({ canvas: this.canvas, viewport: this.viewport, getPositions: this.getPositions })
     // 畫布自己捲的時候，起點跟著畫布走
     const scrolled = (dx, dy) => {
       if (!this.frame) return

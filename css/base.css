@@ -135,6 +135,8 @@ a:focus-visible {
     scroll-behavior: auto !important;
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+    /* 一定要是 0：只要過場不是零秒，改完樣式馬上量大小會量到舊值，節點字就擠成直的 */
+    transition-duration: 0s !important;
+    transition-delay: 0s !important;
   }
 }

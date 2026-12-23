@@ -3,7 +3,8 @@
  */
 import { registerAction, runAction } from './actions.js'
 import { NODE_STYLE_KEYS, indexNodes, structuredCloneSafe, walkNodes } from './model.js'
-import { getScopedSpacing, withScopedSpacing } from './themes.js'
+import { getNodeAppearance, getScopedSpacing, getTheme, withScopedSpacing } from './themes.js'
+import { registerOverlay } from './render.js'
 
 // 節點裡的局部格式會蓋過節點樣式，改整個節點時要一起拿掉。
 const INLINE = Object.freeze({
@@ -108,5 +109,24 @@ function mountSection(ctx) {
   })
   section.querySelectorAll('[data-node-align]').forEach(button => button.addEventListener('click', () => runAction('setSelectionText', 'align', button.dataset.nodeAlign)))
   section.querySelector('[data-clear-style]').addEventListener('click', () => runAction('clearStyle'))
-  window.addEventListener('mindflow:selectionchange', () => { size.value = '' })
+  // 顯示現在的字級；多選又不一樣大才空白
+  const showSize = () => {
+    if (ctx.sidepanel?.panel?.classList.contains('is-collapsed')) return
+    const ids = ctx.selection.getSelectedIds()
+    const index = ids.length ? indexNodes(ctx.doc.root) : null
+    const theme = getTheme(ctx.doc.themeId)
+    const found = new Set(ids.map(id => index.get(id)).filter(Boolean)
+      .map(entry => String(getNodeAppearance(entry.node, entry.semanticDepth, theme).fontSize)))
+    const value = found.size === 1 ? [...found][0] : ''
+    // 主題自己的字級不一定在清單裡（例：17）
+    if (value && !Array.from(size.options).some(option => option.value === value)) {
+      const option = new Option(value, value)
+      option.hidden = true
+      size.append(option)
+    }
+    size.value = value
+  }
+  window.addEventListener('mindflow:selectionchange', showSize)
+  window.addEventListener('mindflow:panelopen', showSize)
+  registerOverlay(showSize)
 }

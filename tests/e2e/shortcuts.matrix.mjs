@@ -644,11 +644,14 @@ const MATRIX_CASES = [
     const worldAfter = await h.page.locator('#world').evaluate(el => el.style.transform)
     return h.expect(pathBefore !== pathAfter && worldBefore === worldAfter, `線形改變=${pathBefore !== pathAfter}；畫布位移=${worldBefore !== worldAfter}`)
   }, { electron: true }),
-  matrix('Ctrl+Alt+R', '單選', '評論佔位功能提供可見回饋', async h => {
+
+  matrix('Ctrl+Alt+0', '單選', '清除節點自己設過的樣式', async h => {
     await h.select('a')
-    await h.press('Control+Alt+r')
-    const toast = await h.page.locator('[data-mindflow-toast]').textContent()
-    return h.expect(Boolean(toast.trim()), `toast=${toast}`)
+    await h.press('Control+b')
+    const bold = findFixtureNode((await h.savedDoc()).root, 'a').style.bold
+    await h.press('Control+Alt+0')
+    const cleared = findFixtureNode((await h.savedDoc()).root, 'a').style.bold
+    return h.expect(bold === true && !cleared, `先=${bold}；清除後=${cleared}`)
   }, { electron: true }),
 
   matrix('Ctrl+0', '畫布', '把縮放重設為 100%', async h => {
@@ -995,7 +998,7 @@ const IME_CANONICAL_CASES = Object.freeze({
   insertSummary: ['Ctrl+Alt+T', '多選'],
   insertImage: ['Alt+P', '單選'],
   openIcons: ['Alt+I', '單選'],
-  insertComment: ['Ctrl+Alt+R', '單選'],
+  clearStyle: ['Ctrl+Alt+0', '單選'],
   zoomReset: ['Ctrl+0', '畫布'],
   tidyLayout: ['Ctrl+Shift+L', '畫布'],
   toggleOutline: ['Ctrl+O', '畫布'],

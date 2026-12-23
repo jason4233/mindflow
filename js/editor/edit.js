@@ -3,6 +3,7 @@
  */
 import { runAction } from './actions.js'
 import { isImeKey } from '../ime.js'
+import { pasteAsText } from './text-press.js'
 import { dispatchGlobalShortcut, findShortcutBinding } from './keyboard.js'
 import { placeNextToNode } from './toolbar-placement.js'
 
@@ -35,6 +36,13 @@ export class EditController {
     this.nodesLayer.addEventListener('dblclick', event => {
       const node = event.target.closest('.mind-node')
       if (!node || event.target.closest('[data-collapse-control]')) return
+      // 打字中點兩下是系統的選詞，重新開始編輯會變成全選
+      if (this.session?.id === node.dataset.nodeId) {
+        // Windows 選詞會連後面的空格一起選，打字只該換掉那個詞
+        const selection = window.getSelection()
+        if (/\S\s+$/u.test(String(selection))) for (let n = String(selection).length - String(selection).trimEnd().length; n > 0; n -= 1) selection.modify('extend', 'backward', 'character')
+        return
+      }
       event.preventDefault()
       this.start(node.dataset.nodeId)
     })
@@ -135,7 +143,8 @@ export class EditController {
   }
 
   attachSessionListeners() {
-    const { textElement } = this.session
+    const { session } = this
+    const { textElement } = session
     const keydown = event => this.handleEditingKeydown(event)
     const blur = event => {
       if (this.toolbar?.contains(event.relatedTarget)) return
@@ -145,12 +154,25 @@ export class EditController {
       })
     }
     const selectionChange = () => this.captureRange()
-    const liveChange = () => { if (typeof this.onLiveChange === 'function') this.onLiveChange() }
+    const liveChange = () => {
+      session.touched = true
+      if (typeof this.onLiveChange === 'function') this.onLiveChange()
+    }
     this.session.keydown = keydown
     this.session.blur = blur
     this.session.selectionChange = selectionChange
     this.session.liveChange = liveChange
+    // 手機貼上自己算一步復原：先記下貼上前打好的字，收下時分兩步寫
+    const paste = event => {
+      if (window.matchMedia('(pointer: coarse)').matches && event.clipboardData?.getData('text/plain')) {
+        const before = readSession(session)
+        if (before.changed) (session.checkpoints ||= []).push(before)
+      }
+      pasteAsText(event)
+    }
+    this.session.paste = paste
     textElement.addEventListener('keydown', keydown)
+    textElement.addEventListener('paste', paste)
     textElement.addEventListener('blur', blur)
     textElement.addEventListener('input', liveChange)
     textElement.addEventListener('compositionend', liveChange)
@@ -238,29 +260,28 @@ export class EditController {
   // 自動存檔不該有這種副作用（雙擊空白畫布新建節點時會在 500ms 後失去游標）。
   getLiveEdit() {
     if (!this.session || this.session.finishing) return null
-    const { id, textElement, original, originalHtml } = this.session
-    const text = normalizeEditableText(readText(textElement))
-    // richText 必須跟著走：render 只要 richText 非空就優先畫它，
-    // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
-    // 無 DOM 環境（純函數單元測試）只回 plain text。
-    if (typeof document === 'undefined' || typeof textElement.innerHTML !== 'string') {
-      return { id, text, richText: null, changed: text !== original }
-    }
-    const richHtml = normalizeRichHtml(textElement.innerHTML)
-    const richText = hasRichFormatting(richHtml) ? richHtml : null
-    const richChanged = richHtml !== normalizeRichHtml(originalHtml)
-    return { id, text, richText, changed: text !== original || richChanged }
+    return readSession(this.session)
   }
 
   commit() {
     if (!this.session || this.session.finishing) return false
+    this.onBeforeCommit?.()
     this.session.finishing = true
-    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata } = this.session
-    const next = normalizeEditableText(readText(textElement))
+    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
+    // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
+    if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
+      const { touched } = this.session
+      this.cleanup()
+      // 打了又改回原樣：中途存過的那份要蓋回來
+      if (touched) this.onLiveChange?.()
+      return true
+    }
+    const next = withoutPlaceholder(normalizeEditableText(readText(textElement)), originalHtml)
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
     const richText = hasRichFormatting(richHtml) ? richHtml : null
+    for (const step of checkpoints) runAction('commitTextEdit', { id, text: step.text, richText: step.richText })
     const committed = runAction('commitTextEdit', {
       id,
       text: next,
@@ -289,6 +310,7 @@ export class EditController {
     const session = this.session
     if (!session) return
     session.textElement.removeEventListener('keydown', session.keydown)
+    session.textElement.removeEventListener('paste', session.paste)
     session.textElement.removeEventListener('blur', session.blur)
     if (session.liveChange) {
       session.textElement.removeEventListener('input', session.liveChange)
@@ -405,6 +427,7 @@ export class EditController {
 
   showToolbar(nodeElement) {
     this.onSessionStart?.()
+    this.onShown?.()
     if (!this.toolbar) return
     this.toolbar.hidden = false
     this.updateToolbarState()
@@ -438,6 +461,21 @@ export class EditController {
   }
 }
 
+/** 進行中那次編輯畫面上的字。 */
+function readSession({ id, textElement, original, originalHtml }) {
+  const text = withoutPlaceholder(normalizeEditableText(readText(textElement)), originalHtml)
+  // richText 必須跟著走：render 只要 richText 非空就優先畫它，
+  // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
+  // 無 DOM 環境（純函數單元測試）只回 plain text。
+  if (typeof document === 'undefined' || typeof textElement.innerHTML !== 'string') {
+    return { id, text, richText: null, changed: text !== original }
+  }
+  const richHtml = normalizeRichHtml(textElement.innerHTML)
+  const richText = hasRichFormatting(richHtml) ? richHtml : null
+  const richChanged = richHtml !== normalizeRichHtml(originalHtml)
+  return { id, text, richText, changed: text !== original || richChanged }
+}
+
 // 公式是一整塊畫好的內容：讀文字時換回它的代碼，不然會散成一行一個字
 function readText(element) {
   if (!element.querySelector?.('[data-formula-token]')) return element.innerText
@@ -457,6 +495,11 @@ function tokenized(root) {
 
 function normalizeEditableText(text) {
   return String(text).replace(/\r/g, '').replace(/\n$/, '')
+}
+
+// 空節點畫面上墊著一個看不見的字元，打字打在它旁邊時不能一起存進去
+function withoutPlaceholder(text, originalHtml) {
+  return originalHtml === '\u200b' ? text.replace(/\u200b/g, '') : text
 }
 
 function normalizeRichHtml(html) {

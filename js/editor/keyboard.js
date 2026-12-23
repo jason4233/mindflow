@@ -20,7 +20,9 @@ import {
   getTopLevelIds,
   indexNodes,
   structuredCloneSafe,
-  walkNodes
+  walkNodes,
+  SPACING_MIN,
+  SPACING_MAX
 } from './model.js'
 import { isImeKey } from '../ime.js'
 import {
@@ -54,8 +56,8 @@ export function siblingLikeNode(parent, text) {
 const UNREADABLE = '讀不到剪貼簿，請再按一次 Ctrl+V'
 const TEXT_ONLY = '只貼上文字，備註、圖片、概要、關聯線、連結和樣式沒有跟過來。要完整搬，請在原本那個視窗打開這張圖再貼'
 const OWN_COPY = '讀不到系統的剪貼簿，貼上的是剛才在 MindFlow 複製的節點'
-// 手機 App 裡的網頁一律讀不到系統剪貼簿；打字中用鍵盤上的剪貼簿貼得進去（模擬器走過）。長按跳的是我們自己的選單，不能叫人長按
-const PHONE_UNREADABLE = '這裡讀不到從別的 App 複製的內容。請點兩下節點開始打字，再用鍵盤上的剪貼簿貼上'
+// 手機 App 裡的網頁一律讀不到系統剪貼簿；打字中長按文字框會跳系統的「貼上」（text-press.js，模擬器走過）
+const PHONE_UNREADABLE = '這裡讀不到從別的 App 複製的內容。請點兩下節點開始打字，再長按文字框按「貼上」'
 const TOO_LARGE_TO_MOVE = '剛才複製的節點帶的圖太大，只能貼在原本那張心智圖'
 class ClipboardReadError extends Error {}
 const unreadableFormat = cause => { throw new ClipboardReadError('讀不到這個格式', { cause }) }
@@ -158,7 +160,6 @@ export const ACTION_BINDINGS = Object.freeze([
   { action: 'insertImage', key: 'p', alt: true },
   { action: 'openIcons', key: 'i', alt: true },
   { action: 'insertRelation', key: 'F4' },
-  { action: 'insertComment', key: 'r', ctrl: true, alt: true },
   { action: 'zoomReset', key: '0', ctrl: true },
   { action: 'tidyLayout', key: 'l', ctrl: true, shift: true },
   { action: 'toggleOutline', key: 'o', ctrl: true },
@@ -178,7 +179,7 @@ const FORM_GLOBAL_ACTIONS = new Set([
 
 const TOOLBAR_ACTIONS = Object.freeze([
   'insertParent', 'formatPainter', 'edit', 'insertImage', 'insertSummary',
-  'insertRelation', 'openThemePanel', 'presentation', 'aiMenu', 'share',
+  'insertRelation', 'openThemePanel', 'presentation', 'share',
   'openExport', 'moreMenu', 'toggleFullscreen'
 ])
 
@@ -426,6 +427,7 @@ export class KeyboardController {
       toggleUnderline: () => this.toggleTextFormat('underline'),
       toggleStrike: () => this.toggleTextFormat('strike'),
       setTextColor: color => this.formatSelected({ textColor: color || undefined }),
+      setHighlightColor: color => this.formatSelected({ highlight: color || undefined }),
       increaseFontSize: () => this.changeFontSize(2),
       decreaseFontSize: () => this.changeFontSize(-2),
       nextTheme: () => this.applyTheme(getNextThemeId(this.doc.themeId)),
@@ -454,7 +456,7 @@ export class KeyboardController {
     for (const [name, action] of Object.entries(actions)) registerAction(name, action)
     const required = new Set([...ACTION_BINDINGS.map(binding => binding.action), ...TOOLBAR_ACTIONS])
     for (const name of required) {
-      if (!hasAction(name)) registerAction(name, () => showComingSoon(name))
+      if (!hasAction(name)) registerAction(name, () => false)
     }
   }
 
@@ -773,7 +775,7 @@ export class KeyboardController {
     this.clipboardSynced = synced
     this.clipboardFresh = true
     this.clipboardPasted = false
-    if (!this.clipboardSynced) this.notify(`這個環境不讓寫剪貼簿，只能在這一頁貼上${cut ? '；沒貼就離開的話，按 Ctrl+Z 拿回來' : ''}`)
+    if (!this.clipboardSynced) this.notify(`這個環境不讓寫剪貼簿，只能在這一頁貼上${cut ? '；沒貼就離開的話，按「復原」拿回來' : ''}`)
     return true
   }
 
@@ -798,7 +800,7 @@ export class KeyboardController {
     if (hasAction('notify')) runAction('notify', message)
   }
 
-  // Ctrl+V 和右鍵黏貼共用：只認剪貼簿裡的編號（本頁 → sessionStorage），不比文字
+  // Ctrl+V 和右鍵貼上共用：只認剪貼簿裡的編號（本頁 → sessionStorage），不比文字
   clipById(id) {
     if (!id) return null
     if (id === this.clipboardId && this.clipboard) return this.clipboard
@@ -1446,8 +1448,8 @@ function normalizeWatermark(config, current) {
 
 function normalizeSpacing(patch, current) {
   return {
-    spacingH: Object.hasOwn(patch, 'spacingH') ? clamp(patch.spacingH, 10, 80, 30) : clamp(current.spacingH, 10, 80, 30),
-    spacingV: Object.hasOwn(patch, 'spacingV') ? clamp(patch.spacingV, 10, 80, 30) : clamp(current.spacingV, 10, 80, 30)
+    spacingH: clamp(Object.hasOwn(patch, 'spacingH') ? patch.spacingH : current.spacingH, SPACING_MIN, SPACING_MAX, 30),
+    spacingV: clamp(Object.hasOwn(patch, 'spacingV') ? patch.spacingV : current.spacingV, SPACING_MIN, SPACING_MAX, 30)
   }
 }
 
@@ -1458,23 +1460,6 @@ function clamp(value, min, max, fallback) {
 
 function sameObject(left, right) {
   return JSON.stringify(left) === JSON.stringify(right)
-}
-
-function showComingSoon(action) {
-  const existing = document.querySelector('[data-mindflow-toast]')
-  const toast = existing || document.createElement('div')
-  toast.dataset.mindflowToast = 'true'
-  toast.setAttribute('role', 'status')
-  toast.textContent = action === 'findReplace' ? '尋找與取代即將推出' : '此功能即將推出'
-  Object.assign(toast.style, {
-    position: 'fixed', left: '50%', bottom: '28px', transform: 'translateX(-50%)',
-    zIndex: '9999', padding: '10px 16px', borderRadius: '8px', color: '#fff',
-    background: 'rgba(15, 23, 42, .92)', boxShadow: '0 8px 24px rgba(0,0,0,.2)'
-  })
-  if (!existing) document.body.append(toast)
-  window.clearTimeout(showComingSoon.timer)
-  showComingSoon.timer = window.setTimeout(() => toast.remove(), 1800)
-  return true
 }
 
 function toggleFullscreen() {

@@ -9,16 +9,56 @@ import { strings } from '../strings.js'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const overlays = new Set()
+// 只跟座標有關、畫在節點外面的那幾層（關聯線、概要）：打字中框變大時要跟著重畫
+const geometryOverlays = new Set()
+let lastContext = null
 
-export function registerOverlay(drawFn) {
+export function registerOverlay(drawFn, { geometry = false } = {}) {
   if (typeof drawFn !== 'function') throw new TypeError('Overlay 必須是函式')
   overlays.add(drawFn)
-  return () => overlays.delete(drawFn)
+  if (geometry) geometryOverlays.add(drawFn)
+  return () => { overlays.delete(drawFn); geometryOverlays.delete(drawFn) }
+}
+
+/** 節點一個都不重建，只把大小、位置、連線、關聯線、概要換成新座標（打字中、拖著改大小的預覽用）。 */
+export function reflow(doc, positions, { svgLayer, nodesLayer }) {
+  if (!lastContext) return
+  finishLayoutAnimation()
+  rememberPositions(doc, positions)
+  for (const element of nodesLayer.querySelectorAll('.mind-node')) {
+    const position = positions.get(element.dataset.nodeId)
+    if (!position) continue
+    element.dataset.side = position.side || ''
+    const next = { left: `${position.x}px`, top: `${position.y}px`, width: `${position.w}px`, height: `${position.h}px` }
+    for (const key in next) if (element.style[key] !== next[key]) element.style[key] = next[key]
+  }
+  for (const path of svgLayer.querySelectorAll(':scope > .connection-path')) {
+    const parent = positions.get(path.dataset.linkParent)
+    const child = positions.get(path.dataset.childId)
+    if (!parent || !child) continue
+    const d = getConnectionPath(parent, child, path.dataset.linkShape, child.connector || doc.layout)
+    if (path.getAttribute('d') !== d) path.setAttribute('d', d)
+  }
+  for (const element of svgLayer.querySelectorAll(':scope > :not(.connection-path)')) element.remove()
+  for (const element of nodesLayer.querySelectorAll(':scope > .summary-node, :scope > .relation-handles-layer')) element.remove()
+  drawOverlays(geometryOverlays, { ...lastContext, doc, positions })
+}
+
+function drawOverlays(list, context) {
+  for (const draw of list) {
+    try {
+      draw(context)
+    } catch (error) {
+      console.error('MindFlow overlay 渲染失敗', error)
+    }
+  }
 }
 
 // 量節點大小前要先把文字畫成畫面上的樣子（公式是畫出來的，不是那串代碼）
 let decorateText = () => {}
 export function registerTextDecorator(decorate) { decorateText = decorate }
+
+const EMPTY_WIDTH = 44
 
 export function createMeasureFn(measureLayer, doc) {
   const probe = document.createElement('div')
@@ -38,11 +78,15 @@ export function createMeasureFn(measureLayer, doc) {
     const icons = iconStripSize(node)
     probe.style.maxWidth = `${250 + icons.w}px`
     probe.style.paddingLeft = `${(Number(appearance.paddingX) || 0) + icons.w}px`
-    setTextContent(text, node.text, appearance.richText)
+    // 字刪光、也沒有圖片圖示的節點照一個空行量，再給最小寬度：看得到、點得到（文件裡照舊是空字串）
+    // 有圖片或圖示的本來就看得到，大小一點都不動
+    const empty = !String(node.text ?? '').trim() && !node.image?.src && !icons.w
+    setTextContent(text, empty ? '\u200b' : node.text, empty ? null : appearance.richText)
     decorateText(text)
     const rect = probe.getBoundingClientRect()
     let width = Math.ceil(rect.width)
     let height = Math.max(Math.ceil(rect.height), icons.h ? icons.h + 4 : 0)
+    if (empty) width = Math.max(width, EMPTY_WIDTH)
     if (appearance.shape === 'circle') width = height = Math.max(width, height, 48)
     if (appearance.shape === 'ellipse') width = Math.max(width, height * 1.65)
     if (appearance.shape === 'diamond') {
@@ -56,11 +100,15 @@ export function createMeasureFn(measureLayer, doc) {
 export function render(doc, positions, {
   svgLayer,
   nodesLayer,
-  onToggleCollapse = () => {}
+  onToggleCollapse = () => {},
+  views = null
 }) {
   rememberPositions(doc, positions)
   const activeTheme = getTheme(doc.themeId)
-  const previousPositions = readRenderedPositions(nodesLayer)
+  // 正在滑的節點讀到的是滑到一半的位置，接著從那裡滑
+  const previousRects = readRenderedRects(nodesLayer)
+  const previousLinks = readRenderedLinks(svgLayer)
+  stopLayoutAnimation()
   const nodeLookup = new Map()
   const parentLookup = new Map()
   const branchLookup = buildBranchLookup(doc.root, activeTheme)
@@ -77,54 +125,45 @@ export function render(doc, positions, {
   }, { includeHidden: false })
 
   const fragment = document.createDocumentFragment()
-  const movingNodes = []
+  const elements = new Map()
   for (const [id, position] of positions) {
     const record = nodeLookup.get(id)
     if (!record) continue
     const element = createNodeElement(record.node, record.depth, position, activeTheme, branchLookup.get(id), onToggleCollapse)
-    const previous = previousPositions.get(id)
-    if (previous && (Math.abs(previous.x - position.x) > 0.5 || Math.abs(previous.y - position.y) > 0.5)) {
-      element.style.left = `${previous.x}px`
-      element.style.top = `${previous.y}px`
-      element.classList.add('is-layout-moving')
-      movingNodes.push({ element, position })
-    }
+    elements.set(id, element)
     fragment.append(element)
   }
   nodesLayer.replaceChildren(fragment)
 
   const paths = document.createDocumentFragment()
+  const links = new Map()
   for (const [childId, parentId] of parentLookup) {
     const parentPosition = positions.get(parentId)
     const childPosition = positions.get(childId)
     const record = nodeLookup.get(childId)
     if (!parentPosition || !childPosition || !record) continue
     const branchColor = branchLookup.get(childId) || activeTheme.branchPalette[0]
-    const connection = createConnection(
-      parentPosition,
-      childPosition,
-      getLineAppearance(record.node, record.depth, activeTheme, branchColor),
-      childPosition.connector || doc.layout
-    )
+    const appearance = getLineAppearance(record.node, record.depth, activeTheme, branchColor)
+    const layoutName = childPosition.connector || doc.layout
+    const connection = createConnection(parentPosition, childPosition, appearance, layoutName)
     // 標記這條線屬於哪個子節點：拖曳整張獨立圖時要一起平移圖內連線，
     // 用索引對位很脆弱（節點缺 position 就整排錯位）。
     connection.dataset.childId = childId
+    // 節點移動中要照當下的位置重畫這條線
+    connection.dataset.linkParent = parentId
+    connection.dataset.linkShape = appearance.shape
+    connection.dataset.linkLayout = layoutName
+    links.set(childId, connection)
     paths.append(connection)
   }
   svgLayer.replaceChildren(paths)
-  animateLayoutChange(nodesLayer, svgLayer, movingNodes)
+  animateLayoutChange({ positions, elements, links, previousRects, previousLinks, svgLayer, views })
 
   const canvas = nodesLayer.closest('.canvas')
   if (canvas) canvas.style.background = doc.canvas?.background || activeTheme.canvasBg
   const context = { doc, positions, svgLayer, nodesLayer, canvas, theme: activeTheme, nodeLookup, branchLookup }
-  for (const draw of overlays) {
-    try {
-      draw(context)
-    } catch (error) {
-      console.error('MindFlow overlay 渲染失敗', error)
-    }
-  }
-
+  lastContext = context
+  drawOverlays(overlays, context)
 }
 
 function createNodeElement(node, depth, position, activeTheme, branchColor, onToggleCollapse) {
@@ -295,39 +334,164 @@ export function buildBranchLookup(root, activeTheme) {
   return lookup
 }
 
-function readRenderedPositions(nodesLayer) {
+function readRenderedRects(nodesLayer) {
   const result = new Map()
   for (const element of nodesLayer.querySelectorAll('.mind-node')) {
     const x = Number.parseFloat(element.style.left)
     const y = Number.parseFloat(element.style.top)
-    if (Number.isFinite(x) && Number.isFinite(y)) result.set(element.dataset.nodeId, { x, y })
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue
+    result.set(element.dataset.nodeId, {
+      x, y, w: Number.parseFloat(element.style.width) || 0, h: Number.parseFloat(element.style.height) || 0
+    })
   }
   return result
 }
 
-// 佈局過渡的收尾計時器：連續重繪時要先清掉舊的，否則過期計時器會提早拔掉新一輪過渡的 class
-let layoutTransitionTimer = null
+function readRenderedLinks(svgLayer) {
+  return new Map([...svgLayer.querySelectorAll(':scope > .connection-path')].map(path => [path.dataset.childId, path]))
+}
 
 /** 節點滑到新位置要多久。 */
 export const LAYOUT_MOVE_MS = 320
+const MOVE_MS = 300
+const FADE_MS = 200
+// 跟原本的 CSS 過渡同一條曲線
+const ease = cubicBezier(.2, .8, .2, 1)
 
-function animateLayoutChange(nodesLayer, svgLayer, movingNodes) {
-  if (movingNodes.length === 0 || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
-  // 先把新節點放回舊座標，再由 CSS left/top transition 移到演算法新座標。
-  void nodesLayer.offsetWidth
-  svgLayer.classList.add('is-layout-transitioning')
-  requestAnimationFrame(() => {
-    for (const { element, position } of movingNodes) {
-      element.style.left = `${position.x}px`
-      element.style.top = `${position.y}px`
+// 節點和連線由同一個迴圈、在同一格畫面裡寫進去，線才不會比節點快或慢
+let motion = null
+let fadeTimer = 0
+
+function stopLayoutAnimation() {
+  if (!motion) return
+  window.cancelAnimationFrame(motion.frame)
+  window.clearTimeout(motion.timer)
+  motion = null
+}
+
+/** 要拿節點目前的座標當起點做事（拖整張獨立圖、拉大小）之前，先讓滑到一半的直接到位。 */
+export function finishLayoutAnimation() {
+  if (!motion) return
+  const running = motion
+  stopLayoutAnimation()
+  drawFrame(running, 1)
+  for (const { element } of running.nodes) element.classList.remove('is-layout-moving')
+}
+
+function animateLayoutChange({ positions, elements, links, previousRects, previousLinks, svgLayer, views }) {
+  // 剛開檔沒有舊畫面，不用過渡
+  if (!previousRects.size || globalThis.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+  // 畫面外的直接到位：大圖一次動上千個節點會掉格，看不到的不用動
+  const seen = box => !views || views.some(view => box.x < view.x + view.width + 200 && box.x + box.w > view.x - 200 &&
+    box.y < view.y + view.height + 200 && box.y + box.h > view.y - 200)
+  const moved = id => {
+    const from = previousRects.get(id)
+    const to = positions.get(id)
+    return from && to && (Math.abs(from.x - to.x) > 0.5 || Math.abs(from.y - to.y) > 0.5)
+  }
+  const run = { nodes: [], lines: [], start: 0, frame: 0, timer: 0 }
+  const entering = []
+  const sliding = new Set()
+  for (const [id, element] of elements) {
+    const before = previousRects.get(id)
+    if (!before) { entering.push(element); continue }
+    if (!moved(id)) continue
+    const to = positions.get(id)
+    if (!seen(to) && !seen({ ...to, x: before.x, y: before.y })) continue
+    element.classList.add('is-layout-moving')
+    sliding.add(id)
+    run.nodes.push({ element, from: before, to, left: '', top: '' })
+  }
+  // 一條線的兩端各自從哪裡到哪裡：跟節點本身走同一段（沒在滑的節點，線端也不動），大小用新的
+  const track = id => {
+    const to = positions.get(id)
+    return { from: sliding.has(id) ? previousRects.get(id) : to, to }
+  }
+  const addLine = (path, parent, child, shape, layoutName) => {
+    const ends = [parent.from, parent.to, child.from, child.to]
+    const x = Math.min(...ends.map(end => end.x))
+    const y = Math.min(...ends.map(end => end.y))
+    const box = { x, y, w: Math.max(...ends.map((end, i) => end.x + (i < 2 ? parent : child).to.w)) - x,
+      h: Math.max(...ends.map((end, i) => end.y + (i < 2 ? parent : child).to.h)) - y }
+    if (seen(box)) run.lines.push({ path, parent, child, shape, layoutName, d: path.getAttribute('d') })
+  }
+  for (const [childId, path] of links) {
+    const { linkParent: parentId, linkShape: shape, linkLayout: layoutName } = path.dataset
+    if (!previousLinks.has(childId)) entering.push(path)
+    if (moved(childId) || moved(parentId)) addLine(path, track(parentId), track(childId), shape, layoutName)
+  }
+  // 刪掉、收起來的線：淡出，上級還在的那一端跟著上級走
+  const leaving = []
+  for (const [childId, path] of previousLinks) {
+    if (links.has(childId)) continue
+    const { linkParent: parentId, linkShape: shape, linkLayout: layoutName } = path.dataset
+    const rect = previousRects.get(childId)
+    if (!rect) continue
+    // 換掉類別：演示、拖曳獨立圖找「連線」時不能把快消失的也算進去
+    path.setAttribute('class', 'connection-leaving')
+    delete path.dataset.childId
+    svgLayer.prepend(path)
+    leaving.push(path)
+    if (moved(parentId)) addLine(path, track(parentId), { from: rect, to: rect }, shape, layoutName)
+  }
+
+  for (const element of entering) element.classList.add('is-entering')
+  if (entering.length || leaving.length) {
+    window.clearTimeout(fadeTimer)
+    fadeTimer = window.setTimeout(() => {
+      for (const element of entering) element.classList.remove('is-entering')
+      for (const path of leaving) path.remove()
+    }, FADE_MS + 40)
+  }
+
+  if (!run.nodes.length && !run.lines.length) return
+  motion = run
+  // 第一格畫在舊位置
+  drawFrame(run, 0)
+  const tick = now => {
+    if (motion !== run) return
+    run.start ||= now
+    const elapsed = (now - run.start) / MOVE_MS
+    if (elapsed >= 1) { finishLayoutAnimation(); return }
+    drawFrame(run, ease(Math.max(0, elapsed)))
+    run.frame = window.requestAnimationFrame(tick)
+  }
+  run.frame = window.requestAnimationFrame(tick)
+  // 分頁藏起來時不會有下一格，時間到一樣收尾
+  run.timer = window.setTimeout(() => { if (motion === run) finishLayoutAnimation() }, MOVE_MS + 400)
+}
+
+function drawFrame(run, t) {
+  const at = ({ from, to }) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t, w: to.w, h: to.h })
+  for (const item of run.nodes) {
+    const { element } = item
+    // 有別人改過這個節點的位置（打字中框長大）就讓給他
+    if (item.gone || (item.left && element.style.left !== item.left)) { item.gone = true; continue }
+    const box = t >= 1 ? item.to : at(item)
+    element.style.left = `${box.x}px`
+    element.style.top = `${box.y}px`
+    item.left = element.style.left
+  }
+  for (const line of run.lines) {
+    const { path } = line
+    if (line.gone || path.getAttribute('d') !== line.d) { line.gone = true; continue }
+    line.d = getConnectionPath(at(line.parent), at(line.child), line.shape, line.layoutName)
+    path.setAttribute('d', line.d)
+  }
+}
+
+function cubicBezier(x1, y1, x2, y2) {
+  const curve = (a, b, u) => 3 * a * u * (1 - u) ** 2 + 3 * b * u * u * (1 - u) + u ** 3
+  return x => {
+    let low = 0
+    let high = 1
+    for (let i = 0; i < 20; i++) {
+      const middle = (low + high) / 2
+      if (curve(x1, x2, middle) < x) low = middle
+      else high = middle
     }
-  })
-  window.clearTimeout(layoutTransitionTimer)
-  layoutTransitionTimer = window.setTimeout(() => {
-    layoutTransitionTimer = null
-    movingNodes.forEach(({ element }) => element.classList.remove('is-layout-moving'))
-    svgLayer.classList.remove('is-layout-transitioning')
-  }, LAYOUT_MOVE_MS)
+    return curve(y1, y2, low)
+  }
 }
 
 function setTextContent(element, plainText, richText) {

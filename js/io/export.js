@@ -5,7 +5,7 @@ import { getLayoutBounds, layout } from '../editor/layout.js'
 import { buildMapContext, collectMapRoots, getFloatingMeta, serializeDoc, visibleNodeIds, walkNodes } from '../editor/model.js'
 import { buildBranchLookup, getConnectionPath, watermarkText } from '../editor/render.js'
 import { summaryGeometry } from '../editor/summary-geometry.js'
-import { RELATION_DEFAULT_STYLE, cubicPoint, relationArrow, relationDash, relationGeometry } from '../editor/relation-geometry.js'
+import { RELATION_DEFAULT_STYLE, cubicPoint, relationCap, relationCapTypes, relationDash, relationGeometry, relationLabelBox, relationLabelPoint } from '../editor/relation-geometry.js'
 import { imageBox } from '../editor/image-box.js'
 import { iconStripSize } from '../editor/icon-strip.js'
 import { getLineAppearance, getNodeAppearance, getTheme } from '../editor/themes.js'
@@ -514,20 +514,27 @@ function svgRelations(relations, positions) {
     const width = finiteNumber(relation.style?.width, RELATION_DEFAULT_STYLE.width, 1, 8)
     const dash = relationDash(relation.style?.lineStyle || RELATION_DEFAULT_STYLE.lineStyle)
     pieces.push(`<path data-relation-id="${escapeXml(relation.id || '')}" d="M ${formatNumber(start.x)} ${formatNumber(start.y)} C ${formatNumber(cp1.x)} ${formatNumber(cp1.y)}, ${formatNumber(cp2.x)} ${formatNumber(cp2.y)}, ${formatNumber(end.x)} ${formatNumber(end.y)}" fill="none" stroke="${escapeXml(color)}" stroke-width="${formatNumber(width)}"${dash ? ` stroke-dasharray="${dash}"` : ''} stroke-linecap="round"/>`)
-    pieces.push(`<path data-relation-arrow="${escapeXml(relation.id || '')}" d="${relationArrow(geometry, width)}" fill="${escapeXml(color)}"/>`)
+    const caps = relationCapTypes(relation)
+    for (const [side, name] of [['end', 'data-relation-arrow'], ['start', 'data-relation-tail']]) {
+      const d = relationCap(caps[side], geometry, side === 'start', width)
+      if (d) pieces.push(`<path ${name}="${escapeXml(relation.id || '')}" d="${d}" fill="${escapeXml(color)}"/>`)
+    }
     // 外彎、拖過控制點的線會超出節點範圍，整條都要留在畫布裡
     for (let step = 0; step <= 20; step += 1) {
       const point = cubicPoint(start, cp1, cp2, end, step / 20)
       boxes.push({ minX: point.x - width, minY: point.y - width, maxX: point.x + width, maxY: point.y + width })
     }
 
-    const label = safeString(relation.label).trim()
+    // 跟畫面同一個條件、同一串字
+    const label = safeString(relation.label)
     if (!label) continue
-    // 與畫面一致：標籤釘在曲線 t=0.5 的位置，寬度沿用 relations.js drawRelations 的估算。
-    const middle = geometry.label
-    const labelWidth = Math.max(48, Math.min(180, label.length * 14 + 16))
-    pieces.push(`<g transform="translate(${formatNumber(middle.x)} ${formatNumber(middle.y)})"><rect x="${formatNumber(-labelWidth / 2)}" y="-13" width="${formatNumber(labelWidth)}" height="26" rx="7" fill="#ffffff" stroke="#f1a56f" stroke-width="1"/><text x="0" y="1" text-anchor="middle" dominant-baseline="middle" font-family="${OVERLAY_FONT_FAMILY}" font-size="12" font-weight="600" fill="#7c3b11">${escapeXml(label)}</text></g>`)
-    labels.push({ minX: middle.x - labelWidth / 2, minY: middle.y - 13, maxX: middle.x + labelWidth / 2, maxY: middle.y + 13 })
+    // 與畫面一致：換行、大小、避開節點都跟 relations.js drawRelations 共用同一套。
+    const size = relationLabelBox(label)
+    const middle = relationLabelPoint(positions, geometry, size)
+    const content = size.lines.length === 1 ? escapeXml(label)
+      : size.lines.map((line, index) => `<tspan x="0" y="${formatNumber((index - (size.lines.length - 1) / 2) * 16 + 1)}">${escapeXml(line)}</tspan>`).join('')
+    pieces.push(`<g transform="translate(${formatNumber(middle.x)} ${formatNumber(middle.y)})"><rect x="${formatNumber(-size.width / 2)}" y="${formatNumber(-size.height / 2)}" width="${formatNumber(size.width)}" height="${formatNumber(size.height)}" rx="7" fill="#ffffff" stroke="#f1a56f" stroke-width="1"/><text x="0" y="1" text-anchor="middle" dominant-baseline="middle" font-family="${OVERLAY_FONT_FAMILY}" font-size="12" font-weight="600" fill="#7c3b11">${content}</text></g>`)
+    labels.push({ minX: middle.x - size.width / 2, minY: middle.y - size.height / 2, maxX: middle.x + size.width / 2, maxY: middle.y + size.height / 2 })
     boxes.push(labels.at(-1))
   }
   return { pieces, boxes, labels }

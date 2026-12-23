@@ -3,6 +3,7 @@
  * 界線：只有指標操作才收回焦點；用鍵盤走到控制項上操作（click 的 detail 為 0）一律不動；
  * 文字框、焦點所在的對話框／抽屜、文字格式工具列不搶。另外 Esc 關掉插入／更多／右鍵選單。
  */
+import { isTypingField } from './text-press.js'
 import { isImeKey } from '../ime.js'
 
 const RELEASABLE = 'button, [role="button"], [role^="menuitem"], a[href], input[type="checkbox"], input[type="radio"], input[type="range"]'
@@ -101,12 +102,12 @@ export function initializeKeyboardFocus({ canvas, windowRef = window, documentRe
   windowRef.addEventListener('keydown', event => {
     pointerTarget = null
     if (event.key !== 'Escape' && guardPanel(event)) return
-    if (event.key !== 'Escape' || isImeKey(event)) return
+    if (event.key !== 'Escape' || isImeKey(event) || isTypingField(documentRef.activeElement)) return
     const open = Array.from(documentRef.querySelectorAll(POPOVERS)).filter(menu => !menu.hidden)
     if (!open.length) return
     open.forEach(menu => { menu.hidden = true })
     event.preventDefault()
     event.stopPropagation()
-    if (!documentRef.activeElement?.closest?.('.mind-node.is-editing')) toCanvas()
+    toCanvas()
   }, true)
 }

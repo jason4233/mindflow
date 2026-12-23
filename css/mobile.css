@@ -85,8 +85,7 @@ body.is-mobile-chrome .toolbar-section--right {
 }
 
 body.is-mobile-chrome .toolbar-section--left .toolbar-divider,
-body.is-mobile-chrome .save-status,
-body.is-mobile-chrome #share-button {
+body.is-mobile-chrome .save-status {
   display: none;
 }
 
@@ -301,7 +300,7 @@ body.is-mobile-chrome.dashboard-page .dashboard-sidebar {
   border-right: 1px solid var(--color-border);
   border-bottom: 0;
   background: #fff;
-  box-shadow: 18px 0 44px rgb(15 23 42 / 22%);
+  /* 收著時不畫陰影，不然左緣會露出一道 */
   transform: translateX(-105%);
   transition: transform 180ms ease-out;
 }
@@ -311,7 +310,6 @@ body.is-mobile-chrome.dashboard-page .sidebar-nav {
   grid-template-columns: 1fr;
 }
 
-body.is-mobile-chrome.dashboard-page .sidebar-placeholder,
 body.is-mobile-chrome.dashboard-page .sidebar-library-card {
   display: block !important;
 }
@@ -329,6 +327,7 @@ body.is-mobile-chrome.dashboard-page .dashboard-drawer-backdrop {
 }
 
 body.is-mobile-chrome.dashboard-page.is-dashboard-drawer-open .dashboard-sidebar {
+  box-shadow: 18px 0 44px rgb(15 23 42 / 22%);
   transform: translateX(0);
 }
 
@@ -473,3 +472,6 @@ body.is-mobile-chrome .mobile-text-section { display: block; }
 
 /* 拖節點找落點時，放大的範圍不能蓋住旁邊的節點 */
 body.is-mobile-chrome:has(.drag-ghost) .collapse-control::after { display: none; }
+
+/* 手機沒有 Ctrl 鍵，按鈕上的快捷鍵不寫 */
+body.is-mobile-chrome .key-hint { display: none; }

@@ -221,7 +221,7 @@ function buildIconPanel(view, ctx, stickerMap) {
   view.innerHTML = `
     <div class="subtabs icon-subtabs"><button type="button" class="is-active" data-icon-subtab="icons">圖示</button><button type="button" data-icon-subtab="stickers">貼紙</button></div>
     <div data-icon-section="icons">
-      <section class="panel-section"><h3>優先順序 <small>Ctrl+1…9</small></h3><div class="feature-icon-grid" data-priority-grid></div></section>
+      <section class="panel-section"><h3>優先順序 <small class="key-hint">Ctrl+1…9</small></h3><div class="feature-icon-grid" data-priority-grid></div></section>
       <section class="panel-section"><h3>進度</h3><div class="feature-icon-grid" data-progress-grid></div></section>
       <section class="panel-section"><h3>旗幟</h3><div class="feature-icon-grid" data-flag-grid></div></section>
       <section class="panel-section"><h3>表情</h3><div class="feature-icon-grid feature-icon-grid--emoji" data-emoji-grid></div></section>

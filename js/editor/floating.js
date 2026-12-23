@@ -4,7 +4,7 @@
 import { registerAction } from './actions.js'
 import { moveNode, setStyle } from './commands.js'
 import { FLOATING_PREFIX, buildMapContext, createId, createNode, findNode, findNodeContext, getFloatingMeta, structuredCloneSafe } from './model.js'
-import { registerOverlay } from './render.js'
+import { registerOverlay, finishLayoutAnimation } from './render.js'
 import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 
 export { getFloatingMeta }
@@ -239,6 +239,7 @@ function beginFloatingDrag(event, ctx, nodeId, element, meta) {
   let latest = { ...meta }
   let moved = false
   ctx.selection.set([nodeId])
+  finishLayoutAnimation()
   element.classList.add('is-floating-dragging')
   // 使用者拖的是「整張圖」：先收集這張圖的所有節點 DOM 與圖內連線，拖曳中一起平移，
   // 否則 root 會脫離自己的子樹，放開時才跳回去。

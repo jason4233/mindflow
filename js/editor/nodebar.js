@@ -14,6 +14,7 @@ const BUTTONS = [
   ['underline', 'toggleUnderline', '底線（Ctrl+U）', '<u>U</u>'],
   ['strike', 'toggleStrike', '刪除線', '<s>S</s>']
 ]
+const HIGHLIGHT_COLORS = ['#fff176', '#ffd180', '#ffab91', '#f8bbd0', '#e1bee7', '#bbdefb', '#b2ebf2', '#c8e6c9', '#dcedc8', '#e0e0e0']
 const COMMON_COLORS = ['#111827', '#64748b', '#ffffff', '#ef4444', '#f97316', '#eab308', '#22c55e', '#3b82f6', '#8b5cf6', '#ec4899']
 
 export function initializeNodeBar(ctx) {
@@ -30,7 +31,9 @@ export function initializeNodeBar(ctx) {
   }
   const colorButton = barButton('文字顏色', '<span class="node-toolbar__color-mark">A</span>')
   colorButton.dataset.nodeColorToggle = 'true'
-  bar.append(colorButton)
+  const highlightButton = barButton('螢光底色', '<span class="node-toolbar__highlight-mark">A</span>')
+  highlightButton.dataset.nodeHighlightToggle = 'true'
+  bar.append(colorButton, highlightButton)
 
   const colors = element('div', 'text-toolbar node-toolbar node-toolbar--colors')
   colors.setAttribute('aria-label', '文字顏色')
@@ -54,18 +57,47 @@ export function initializeNodeBar(ctx) {
   colors.append(common, caption, recent, footer)
   bar.hidden = true
   colors.hidden = true
-  canvas.append(bar, colors)
+  const marks = element('div', 'text-toolbar node-toolbar node-toolbar--colors node-toolbar--highlight')
+  marks.setAttribute('aria-label', '螢光底色')
+  const markSwatches = element('div', 'node-toolbar__swatches')
+  markSwatches.append(...HIGHLIGHT_COLORS.map(color => {
+    const button = barButton(color, '')
+    button.className = 'color-swatch'
+    button.dataset.highlight = color
+    button.setAttribute('style', `--swatch: ${color}`)
+    button.addEventListener('click', () => paint(color))
+    return button
+  }))
+  const markFooter = element('div', 'node-toolbar__footer')
+  const clear = barButton('拿掉螢光底色', '無底色')
+  clear.addEventListener('click', () => paint(null))
+  markFooter.append(clear)
+  marks.append(markSwatches, markFooter)
+  marks.hidden = true
+  canvas.append(bar, colors, marks)
+
+  function paint(color) {
+    marks.hidden = true
+    runAction('setHighlightColor', color)
+  }
 
   let open = false
   let shownKey = ''
   let gesture = false
   let frame = 0
 
+  highlightButton.addEventListener('click', () => {
+    colors.hidden = true
+    marks.hidden = !marks.hidden
+    if (!marks.hidden) placePopover(marks)
+  })
+
   colorButton.addEventListener('click', () => {
+    marks.hidden = true
     colors.hidden = !colors.hidden
     if (colors.hidden) return
     renderRecent()
-    placeColors()
+    placePopover(colors)
   })
 
   function choose(color) {
@@ -89,14 +121,19 @@ export function initializeNodeBar(ctx) {
     recent.replaceChildren(...list.map(swatch))
   }
 
-  function placeColors() {
+  function closePopovers() {
+    colors.hidden = true
+    marks.hidden = true
+  }
+
+  function placePopover(popover) {
     const barBox = bar.getBoundingClientRect()
     const area = canvas.getBoundingClientRect()
-    const left = Math.max(8, Math.min(barBox.right - area.left - colors.offsetWidth, canvas.clientWidth - colors.offsetWidth - 8))
+    const left = Math.max(8, Math.min(barBox.right - area.left - popover.offsetWidth, canvas.clientWidth - popover.offsetWidth - 8))
     const below = barBox.bottom - area.top + 6
-    const top = below + colors.offsetHeight <= canvas.clientHeight - 8 ? below : barBox.top - area.top - colors.offsetHeight - 6
-    colors.style.left = `${left}px`
-    colors.style.top = `${Math.max(8, top)}px`
+    const top = below + popover.offsetHeight <= canvas.clientHeight - 8 ? below : barBox.top - area.top - popover.offsetHeight - 6
+    popover.style.left = `${left}px`
+    popover.style.top = `${Math.max(8, top)}px`
   }
 
   function hide() {
@@ -116,9 +153,27 @@ export function initializeNodeBar(ctx) {
       frame = 0
       const node = nodesLayer.querySelector(`[data-node-id="${CSS.escape(ctx.selection.primaryId || '')}"]`)
       if (!node || bar.hidden) return
+      const away = offscreen()
+      bar.classList.toggle('is-offscreen', away)
+      if (away) return closePopovers()
       placeNextToNode(bar, node, nodesLayer)
-      if (!colors.hidden) placeColors()
+      for (const popover of [colors, marks]) if (!popover.hidden) placePopover(popover)
     })
+  }
+
+  // 照版面座標算（畫布平移還在過渡中也是最後的位置）
+  function offscreen() {
+    const position = ctx.getPositions?.().get(ctx.selection.primaryId)
+    if (!position || !ctx.viewport) return false
+    const { panX, panY, zoom } = ctx.viewport.getState()
+    const panel = document.querySelector('#sidepanel:not(.is-collapsed)')
+    const area = canvas.getBoundingClientRect()
+    const right = panel?.offsetWidth && panel.offsetWidth < area.width / 2
+      ? (panel.offsetParent?.getBoundingClientRect().left || 0) + panel.offsetLeft - area.left
+      : canvas.clientWidth
+    const x = panX + position.x * zoom
+    const y = panY + position.y * zoom
+    return x + position.w * zoom <= 0 || x >= right || y + position.h * zoom <= 0 || y >= canvas.clientHeight
   }
 
   function update() {
@@ -126,7 +181,7 @@ export function initializeNodeBar(ctx) {
     const visible = open && ids.length > 0 && !ctx.edit.isEditing
     bar.hidden = !visible
     canvas.classList.toggle('is-node-bar-open', visible)
-    if (!visible) { colors.hidden = true; return }
+    if (!visible) { closePopovers(); return }
     const states = formatStates(ctx.doc, ids)
     for (const button of bar.querySelectorAll('[data-node-format]')) {
       const active = states[button.dataset.nodeFormat]
@@ -136,11 +191,11 @@ export function initializeNodeBar(ctx) {
     place()
   }
 
-  const inside = target => bar.contains(target) || colors.contains(target)
+  const inside = target => bar.contains(target) || colors.contains(target) || marks.contains(target)
   // 按下畫布先收起來，拖節點、框選時才不會擋路；放開再出現。
   window.addEventListener('pointerdown', event => {
     if (inside(event.target)) return
-    colors.hidden = true
+    closePopovers()
     gesture = false
     if (!canvas.contains(event.target) || event.target.closest('.touch-node-actions, .zoom-controls, .minimap-panel')) return
     gesture = event.button === 0 && event.pointerType !== 'touch'
@@ -159,14 +214,14 @@ export function initializeNodeBar(ctx) {
       shownKey = key
       // 鍵盤全選等多選也要有得按
       open = ids.length > 1
-      colors.hidden = true
+      closePopovers()
     }
     update()
   })
   ctx.edit.onSessionStart = () => {
     open = false
     bar.hidden = true
-    colors.hidden = true
+    closePopovers()
     canvas.classList.remove('is-node-bar-open')
   }
   // 換排法、復原之後節點會滑到別的地方：滑完再擺一次，不然會蓋住它

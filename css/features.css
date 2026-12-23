@@ -62,10 +62,11 @@
   cursor: move;
 }
 
+/* 空心：線頭要看得到。pointer-events: all，圈裡面一樣點得到。 */
 .relation-endpoint {
-  fill: #fff;
+  fill: none;
   stroke: #f17e2e;
-  stroke-width: 2.5;
+  stroke-width: 2;
   pointer-events: all;
   cursor: crosshair;
 }
@@ -99,6 +100,10 @@
   box-shadow: 0 3px 10px rgb(92 45 13 / 12%);
   font: 600 12px/1.25 "Segoe UI", "Noto Sans TC", sans-serif;
   cursor: pointer;
+  /* 節點層本身沒有寬度：不寫這行，右側的標籤會被擠成一行兩三個字 */
+  width: max-content;
+  overflow-wrap: anywhere;
+  text-align: center;
   /* left/top 是標籤錨點（括號外側、主軸置中）；依括號所在側決定往哪個方向長出去 */
   transform: translateY(-50%);
 }
@@ -107,6 +112,7 @@
 .summary-node[data-summary-side="bottom"] { transform: translate(-50%, 0); }
 .summary-node[data-summary-side="top"] { transform: translate(-50%, -100%); }
 
+.summary-node.is-being-edited { visibility: hidden; }
 .summary-node.is-selected { outline: 2px solid #fde047; outline-offset: 2px; }
 
 .canvas.is-relation-picking { cursor: crosshair; }
@@ -336,6 +342,34 @@
   background: #fff;
   box-shadow: 0 8px 24px rgb(15 23 42 / 18%);
   font: 13px/1.3 "Segoe UI", "Noto Sans TC", sans-serif;
+}
+
+/* 概要的輸入框：字型、留白、寬度都跟標籤一樣，換行的位置才會相同 */
+.feature-inline-editor.summary-editor {
+  box-sizing: border-box;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 7px 10px;
+  overflow: hidden;
+  resize: none;
+  transform-origin: 0 0;
+  border-width: 1px;
+  border-radius: 9px;
+  color: #7c3b11;
+  background: #fff7ed;
+  box-shadow: 0 0 0 2px #f17e2e, 0 8px 24px rgb(15 23 42 / 18%);
+  font: 600 12px/1.25 "Segoe UI", "Noto Sans TC", sans-serif;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.feature-inline-editor.relation-editor {
+  box-sizing: border-box;
+  width: 244px;
+  overflow: hidden;
+  resize: none;
+  overflow-wrap: anywhere;
+  text-align: center;
 }
 
 .feature-drawer {
@@ -1033,6 +1067,9 @@ body.is-mobile-chrome .zoom-controls :is(.zoom-button, .zoom-display) { min-widt
 body.is-mobile-chrome .viewmode-button { min-height: 44px; }
 html body.is-mobile-chrome .viewmode-control,
 html body.is-mobile-chrome .editor-shell[data-view-mode="split"] .viewmode-control { bottom: calc(env(safe-area-inset-bottom, 0px) + 136px); }
+/* 小地圖疊在「心智圖」鈕上面，提示訊息也不壓底部那幾排 */
+html body.is-mobile-chrome .minimap-panel { right: 8px; bottom: calc(env(safe-area-inset-bottom, 0px) + 188px); height: min(116px, calc(100dvh - 250px)); }
+html body.is-mobile-chrome :is(.feature-toast, .fix2-toast, .painter-hint) { bottom: calc(max(var(--mobile-keyboard-inset, 0px), env(safe-area-inset-bottom, 0px)) + 188px); }
 body.is-multiselect .mobile-more-sheet { display: none !important; }
 
 /* 6A：圖示在節點框內、點圖示的選單、尋找結果清單 */
@@ -1074,3 +1111,24 @@ body.is-mobile-chrome .editor-toolbar .style-panel-button { display: none; }
 .text-align-row { display: flex; gap: 4px; }
 .text-align-row button { padding: 4px 10px; font-size: 12px; border: 1px solid #cbd5e1; border-radius: 6px; background: transparent; color: inherit; cursor: pointer; }
 .painter-hint { position: fixed; left: 50%; bottom: 72px; transform: translateX(-50%); z-index: 60; padding: 8px 16px; border-radius: 999px; background: #1f2937; color: #fff; font-size: 13px; white-space: nowrap; pointer-events: none; }
+
+/* 自己取名的版本、螢光底色、手機分享 */
+.history-save { display: flex; gap: 8px; padding: 10px 12px; border-bottom: 1px solid #edf1f5; }
+.history-save input { flex: 1; min-width: 0; min-height: 38px; padding: 0 10px; border: 1px solid #d8dee8; border-radius: 8px; font: inherit; }
+.history-save button { flex: none; white-space: nowrap; }
+.history-panel .history-panel__body { height: calc(100% - 62px - 59px); }
+.history-list__item b { overflow-wrap: anywhere; text-align: left; }
+.history-list__item em { justify-self: start; padding: 0 6px; border-radius: 4px; background: #fdebd8; color: #9a4a0c; font-size: 11px; font-style: normal; }
+.history-preview__remove { min-height: 34px; border: 0; background: none; color: #b42318; cursor: pointer; }
+.node-toolbar__highlight-mark { padding: 0 4px; border-radius: 3px; background: #fff176; color: #111827; font-weight: 700; }
+body.is-mobile-chrome #share-button { display: inline-flex !important; justify-content: center; min-width: 56px; min-height: 44px; align-items: center; white-space: nowrap; }
+.export-format-card[hidden], .export-dialog footer button[hidden] { display: none; }
+
+/* 外觀選擇與清空回收筒 */
+.ui-theme-row { display: flex; flex-wrap: wrap; gap: 4px 18px; margin: 16px 22px 0; padding: 0; border: 0; }
+.ui-theme-row legend { width: 100%; padding: 0; font-weight: 700; }
+.ui-theme-row label { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; min-height: 44px; margin: 0; cursor: pointer; }
+.ui-theme-row input { width: 18px; height: 18px; margin: 0; accent-color: #f17e2e; }
+.ui-theme-row small { width: 100%; }
+.list-tools .empty-trash { color: var(--color-danger); }
+:root[data-ui-theme="dark"] .theme-pin:not(.is-pinned) { background: transparent; }

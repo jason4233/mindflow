@@ -508,7 +508,7 @@ def o1_backspace_burst(browser):
         page.wait_for_timeout(300)
         expect(page.evaluate(count) == total - 1, f'{way}：{total} → {page.evaluate(count)}')
         said = page.evaluate('[...document.querySelectorAll("[class*=toast]")].map(e => e.textContent).join("|")')
-        expect('Ctrl+Z' in said, f'{way}：沒講怎麼復原 {said}')
+        expect('復原' in said, f'{way}：沒講怎麼復原 {said}')
         page.keyboard.press('Control+z')
         page.wait_for_timeout(400)
         expect(page.evaluate(count) == total, f'{way}：復原一次沒回來')

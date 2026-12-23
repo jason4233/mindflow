@@ -9,7 +9,9 @@ import {
   normalizeLayoutName
 } from './layout.js'
 import { findNode, structuredCloneSafe, walkNodes } from './model.js'
-import { gammaLayoutOverride, gammaLayoutRecord } from './gamma-state.js'
+import { rememberPreference } from './preference.js'
+import { getNewMapLayout, setNewMapLayout } from './new-map.mjs'
+import { gammaLayoutOverride, gammaLayoutRecord, logStamp, logStructures, structuresAt } from './gamma-state.js'
 import { initializeMinimap } from './minimap.js'
 import { initializeOutline } from './outline.js'
 import { registerOverlay } from './render.js'
@@ -19,7 +21,6 @@ const VIEW_MODE_PREFIX = 'mindflow.viewmode.'
 const MANUAL_KEYS = ['offsetX', 'offsetY', 'manualX', 'manualY', 'manualOffset']
 
 export function initializeGamma(ctx) {
-  ensureStylesheet()
   restoreGammaState(ctx.doc)
 
   const viewMode = new ViewModeController(ctx)
@@ -45,6 +46,7 @@ function registerGammaActions(ctx, viewMode, minimap) {
   registerAction('tidyLayout', () => tidyLayout(ctx))
   registerAction('persistStructures', () => saveGammaState(ctx.doc, ctx.notify))
   registerAction('fillStructures', root => fillStructures(ctx.doc.id, root))
+  registerAction('versionStructures', time => structuresAt(readState(ctx.doc.id).log, time))
   registerAction('setStructure', structure => setStructure(ctx, structure))
   registerAction('toggleOutline', () => viewMode.toggleOutline())
   registerAction('setViewMode', mode => viewMode.show(mode))
@@ -160,13 +162,23 @@ function mountLayoutPanel(ctx) {
       <h3>選中節點的 Structure</h3>
       <p class="layout-help">只覆蓋此節點以下的子樹，未設定時跟隨全域。</p>
       <select class="panel-select" data-local-structure>${structureOptions}</select>
-      <button class="panel-primary-button" type="button" data-tidy-layout>一鍵整理（Ctrl+Shift+L）</button>
+      <button class="panel-primary-button" type="button" data-tidy-layout>一鍵整理<span class="key-hint">（Ctrl+Shift+L）</span></button>
+    </section>
+    <section class="panel-section">
+      <h3><label for="new-map-layout">新圖預設版型</label></h3>
+      <p class="layout-help">只影響之後新建的空白心智圖，現在這張不會變。</p>
+      <select id="new-map-layout" class="panel-select" data-new-map-layout>${LAYOUT_DEFINITIONS.map(item => `<option value="${item.id}">${item.name}</option>`).join('')}</select>
     </section>`
   view.querySelectorAll('[data-layout-id]').forEach(button => {
     button.addEventListener('click', () => runAction('setLayout', button.dataset.layoutId))
   })
   view.querySelector('[data-local-structure]').addEventListener('change', event => runAction('setStructure', event.target.value))
   view.querySelector('[data-tidy-layout]').addEventListener('click', () => runAction('tidyLayout'))
+  const newMapLayout = view.querySelector('[data-new-map-layout]')
+  newMapLayout.value = getNewMapLayout()
+  newMapLayout.addEventListener('change', () => {
+    if (!setNewMapLayout(newMapLayout.value)) ctx.notify?.('這台裝置的空間滿了，這個設定沒有記住。')
+  })
 
   return {
     refresh() {
@@ -276,7 +288,7 @@ class ViewModeController {
       option.setAttribute('aria-checked', String(active))
     })
     this.closeMenu()
-    if (persist) localStorage.setItem(`${VIEW_MODE_PREFIX}${this.ctx.doc.id}`, mode)
+    if (persist) rememberPreference(() => localStorage.setItem(`${VIEW_MODE_PREFIX}${this.ctx.doc.id}`, mode))
     if (mode !== 'outline') {
       // 大綱裡改過的字是在藏起來的畫布上排版的，量不到大小：回來要重排
       if (wasOutline) this.ctx.renderAll()
@@ -311,6 +323,10 @@ function restoreGammaState(doc) {
   const layout = gammaLayoutOverride(state, doc.layout)
   if (layout) doc.layout = layout
   fillStructures(doc.id, doc.root, state)
+  // 開始記的起點：這之後存的版本才知道當時是哪一套。只加 log，不動其他欄位
+  if (!state.log) {
+    try { localStorage.setItem(`${GAMMA_STATE_PREFIX}${doc.id}`, JSON.stringify({ ...state, log: logStructures([], storedStructures(state), new Date().toISOString()) })) } catch { /* 寫不進去：舊版本照現在的排法 */ }
+  }
 }
 
 /** 局部佈局只記在本機：把記得的填進這棵樹。 */
@@ -329,36 +345,37 @@ const storedStructures = state => (state?.structures && typeof state.structures 
  * 寫不進去不能丟例外：呼叫的人已經改到一半了，丟出去就少了復原那一步。
  */
 function saveGammaState(doc, notify = () => {}) {
-  const key = `${GAMMA_STATE_PREFIX}${doc.id}`
-  try {
+  const kept = rememberPreference(() => {
     // 讀也要包在裡面：讀不到就不寫，免得把不在圖裡的那些蓋掉
-    const before = localStorage.getItem(key)
+    const key = `${GAMMA_STATE_PREFIX}${doc.id}`
+    const before = unsaved.get(key) ?? localStorage.getItem(key)
     const structures = { ...storedStructures(parseState(before)) }
     walkNodes(doc.root, node => {
       if (isLayoutName(node.style?.structure)) structures[node.id] = normalizeLayoutName(node.style.structure)
       else delete structures[node.id]
     })
-    const next = JSON.stringify({ ...gammaLayoutRecord(doc.layout), structures })
-    if (next !== before) localStorage.setItem(key, next)
-  } catch (error) {
-    console.error('MindFlow：排法沒有記下來', error)
-    notify('這台裝置現在寫不進去，排法沒有記下來，重新打開可能會變回原樣。')
-  }
+    const log = logStructures(parseState(before).log, structures, logStamp())
+    const next = JSON.stringify({ ...gammaLayoutRecord(doc.layout), structures, log })
+    if (next === before) return
+    try {
+      localStorage.setItem(key, next)
+      unsaved.delete(key)
+    } catch (error) {
+      unsaved.set(key, next)
+      throw error
+    }
+  })
+  if (!kept) notify('這台裝置現在寫不進去，排法沒有記下來，重新打開可能會變回原樣。')
 }
 
 function parseState(text) {
   try { return JSON.parse(text) || {} } catch { return {} }
 }
 
-function readState(id) {
-  try { return parseState(localStorage.getItem(`${GAMMA_STATE_PREFIX}${id}`)) } catch { return {} }
-}
+// 寫不進去的那一份留在記憶體：版本回查要拿到畫面上那一套，不是磁碟上舊的
+const unsaved = new Map()
 
-function ensureStylesheet() {
-  if (document.querySelector('link[data-gamma-layouts]')) return
-  const link = document.createElement('link')
-  link.rel = 'stylesheet'
-  link.href = new URL('../../css/layouts.css', import.meta.url).href
-  link.dataset.gammaLayouts = 'true'
-  document.head.append(link)
+function readState(id) {
+  const key = `${GAMMA_STATE_PREFIX}${id}`
+  try { return parseState(unsaved.get(key) ?? localStorage.getItem(key)) } catch { return {} }
 }

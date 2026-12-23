@@ -17,6 +17,13 @@ import {
 import { getSummaryNodes, renderedPositions, shownSide } from './summary-geometry.js'
 import { strings } from '../strings.js'
 
+// 這個節點底下是不是左右分的平衡心智圖：主圖、獨立圖的中心照整張的版型，其他節點要自己指定
+export function isBalancedParent(doc, parent) {
+  const own = parent?.style?.structure
+  const name = own && own !== 'inherit' && own !== 'default' ? own : parent === doc.root || getFloatingMeta(parent) ? doc.layout : null
+  return name === 'mindmap-both' || name === 'mindmap'
+}
+
 export class CommandManager {
   // beforeChange：任何改文件的動作開始之前（例：打到一半的字要先收下，復原順序才對）
   constructor({ limit = 100, onChange = () => {}, beforeChange = () => {} } = {}) {
@@ -87,7 +94,7 @@ export class CommandManager {
 
   notifyChange(type, command) {
     this.onChange({ type, command })
-    if (command?.affectedIds?.length && typeof globalThis.window?.dispatchEvent === 'function' && typeof globalThis.CustomEvent === 'function') {
+    if (command?.affectedIds?.length && !command.keepSelection && typeof globalThis.window?.dispatchEvent === 'function' && typeof globalThis.CustomEvent === 'function') {
       globalThis.window.dispatchEvent(new CustomEvent('mindflow:commandselection', {
         detail: { type, affectedIds: command.affectedIds.slice() }
       }))
@@ -414,7 +421,7 @@ export function moveNode(doc, id, newParentId, index, side = null, { followSumma
       const targetIndex = clampIndex(index, newParent.children.length - (context.parent === newParent ? 1 : 0))
       const samePlace = context.parent === newParent
         && context.index === targetIndex
-        && (newParent !== doc.root || side === null || node.side === side)
+        && (side === null || node.side === side || (newParent !== doc.root && !isBalancedParent(doc, newParent)))
       if (samePlace) return false
 
       summaries = followSummaries && (context.parent !== newParent || hasIndexSummaries(doc, newParentId)) ? trackSummaries(doc, [id]) : null
@@ -424,7 +431,7 @@ export function moveNode(doc, id, newParentId, index, side = null, { followSumma
           ? side
           : (original.parentId === doc.root.id ? original.side : chooseBalancedSide(doc.root))
       } else {
-        node.side = null
+        node.side = (side === 'left' || side === 'right') && isBalancedParent(doc, newParent) ? side : null
       }
       newParent.children.splice(clampIndex(targetIndex, newParent.children.length), 0, node)
       // 掛到非 root 之下就不再是獨立心智圖：清掉座標 token，否則日後移回 root 舊座標會復活

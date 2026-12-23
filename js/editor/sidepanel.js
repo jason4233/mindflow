@@ -1,6 +1,7 @@
 /**
  * 右側 Style / Theme / Background 面板；所有文件異動透過 action registry 執行。
  */
+import { RELATION_CAPS } from './relation-geometry.js'
 import { hasAction, registerAction, runAction } from './actions.js'
 import {
   backgroundPresets,
@@ -65,9 +66,11 @@ export function initializeSidepanel() {
 
   const styleButton = document.querySelector('#style-panel-button')
   const setOpen = open => {
+    const opening = open && panel.classList.contains('is-collapsed')
     panel.classList.toggle('is-collapsed', !open)
     styleButton?.classList.toggle('is-active', open)
     styleButton?.setAttribute('aria-pressed', String(open))
+    if (opening) window.dispatchEvent(new CustomEvent('mindflow:panelopen'))
   }
   // 只記使用者自己開關的；大綱模式、手機版自動收起來的不算。
   const choose = open => {
@@ -77,6 +80,8 @@ export function initializeSidepanel() {
     }
   }
   const showTab = name => {
+    // 換分頁回到最上面
+    if (!tabs.some(tab => tab.dataset.panelTab === name && tab.classList.contains('is-active'))) content.closest('.sidepanel-content').scrollTop = 0
     choose(true)
     tabs.forEach(tab => tab.classList.toggle('is-active', tab.dataset.panelTab === name))
     Object.entries(views).forEach(([key, view]) => { view.hidden = key !== name })
@@ -107,6 +112,11 @@ function buildViews(content) {
         <div class="control-row"><label>線型</label><select data-summary-line-style>${options(LINE_STYLES)}</select></div>
         <div class="control-row"><label>填色</label><span data-picker="summary-fill"></span></div>
       </section>
+      <section class="panel-section" data-relation-style hidden>
+        <h3>關聯線兩端</h3>
+        <div class="control-row"><label>起點</label><select data-relation-cap="start">${options(RELATION_CAPS)}</select></div>
+        <div class="control-row"><label>終點</label><select data-relation-cap="end">${options(RELATION_CAPS)}</select></div>
+      </section>
       <section class="panel-section" data-node-style>
         <h3>形狀 Shape</h3>
         <div class="shape-grid">${SHAPES.map(([id, label]) => `<button class="shape-option" type="button" data-shape="${id}" title="${label}" aria-label="${label}"></button>`).join('')}</div>
@@ -134,8 +144,8 @@ function buildViews(content) {
       </section>
       <section class="panel-section" data-node-style>
         <h3>節點間距</h3>
-        <div class="control-row"><label>水平</label><input data-spacing="spacingH" type="range" min="10" max="80" value="30"><output class="range-value" data-spacing-output="spacingH">30</output></div>
-        <div class="control-row"><label>垂直</label><input data-spacing="spacingV" type="range" min="10" max="80" value="30"><output class="range-value" data-spacing-output="spacingV">30</output></div>
+        <div class="control-row"><label>水平</label><input data-spacing="spacingH" type="range" min="2" max="200" value="30"><output class="range-value" data-spacing-output="spacingH">30</output></div>
+        <div class="control-row"><label>垂直</label><input data-spacing="spacingV" type="range" min="-30" max="200" value="30"><output class="range-value" data-spacing-output="spacingV">30</output></div>
         <div class="control-row"><label>適用範圍</label><select class="panel-select" data-spacing-scope><option value="all">所有節點</option><option value="subtree">僅選取子樹</option></select></div>
       </section>
     </div>
@@ -173,7 +183,7 @@ function buildViews(content) {
           <button class="fix2-layout-card" type="button" data-fix2-layout="${id}" title="${label}">
             <span>${createLayoutMiniSvg(id)}</span><strong>${label}</strong>
           </button>`).join('')}</div>
-        <button class="panel-primary-button fix2-tidy-button" type="button" data-fix2-tidy>一鍵整理（Ctrl+Shift+L）</button>
+        <button class="panel-primary-button fix2-tidy-button" type="button" data-fix2-tidy>一鍵整理<span class="key-hint">（Ctrl+Shift+L）</span></button>
       </section>
     </div>
     <div class="panel-view" data-panel-view="icon" hidden><div class="panel-empty">節點圖示庫由工作流 DELTA 接入。</div></div>`
@@ -203,6 +213,11 @@ function mountStyleControls(view) {
   view.querySelector('[data-summary-line-style]').addEventListener('change', event => {
     runAction('applySummaryStyle', { lineStyle: event.target.value })
   })
+
+  view.querySelectorAll('[data-relation-cap]').forEach(select => select.addEventListener('change', () => {
+    const overlay = runAction('getSelectedOverlay')
+    if (overlay?.type === 'relation') runAction('relationCap', overlay.id, select.dataset.relationCap, select.value)
+  }))
 
   const radius = view.querySelector('[data-style-range="radius"]')
   radius.addEventListener('input', event => {
@@ -257,10 +272,7 @@ function mountLayoutControls(view) {
 }
 
 function runLayoutAction(action, ...args) {
-  if (!hasAction(action)) {
-    showPanelToast('此佈局即將推出')
-    return false
-  }
+  if (!hasAction(action)) return false
   return runAction(action, ...args)
 }
 
@@ -288,7 +300,10 @@ function mountThemeControls(view) {
   renderAllThemeGrids()
   view.querySelector('[data-save-custom-theme]').addEventListener('click', () => {
     const saved = saveCustomTheme(runAction('getEditorSnapshot'))
-    if (!saved) return
+    if (!saved) {
+      if (hasAction('notify')) runAction('notify', '這個主題沒有存起來，這台裝置的空間可能滿了。')
+      return
+    }
     renderAllThemeGrids()
     runAction('applyTheme', saved.id)
   })
@@ -452,7 +467,7 @@ function togglePinnedTheme(themeId, container) {
   const index = pinned.indexOf(themeId)
   if (index >= 0) pinned.splice(index, 1)
   else if (pinned.length < 6) pinned.unshift(themeId)
-  localStorage.setItem(PINNED_KEY, JSON.stringify(pinned))
+  rememberPreference(() => localStorage.setItem(PINNED_KEY, JSON.stringify(pinned)))
   renderThemeGrid(container)
 }
 
@@ -487,6 +502,12 @@ function refreshPanel(views) {
   const styleView = views.style
   styleView.querySelector('[data-summary-style]').hidden = !selectedSummary
   styleView.querySelectorAll('[data-node-style]').forEach(section => { section.hidden = Boolean(selectedSummary) })
+  const relationSection = styleView.querySelector('[data-relation-style]')
+  relationSection.hidden = overlay?.type !== 'relation'
+  if (overlay?.type === 'relation') {
+    const caps = runAction('getRelationCaps', overlay.id)
+    for (const side of ['start', 'end']) setValue(styleView, `[data-relation-cap="${side}"]`, caps[side])
+  }
   if (selectedSummary) {
     setValue(styleView, '[data-summary-line-style]', selectedSummary.style?.lineStyle || 'solid')
     setPickerSwatch(styleView, 'summary-line', selectedSummary.style?.lineColor || '#f17e2e')
@@ -774,6 +795,10 @@ function refreshSpacingControls(view, providedSnapshot = null) {
   if (!snapshot) return
   const subtree = view.querySelector('[data-spacing-scope]').value === 'subtree'
   const local = subtree ? getScopedSpacing(snapshot.primaryNode) : null
+  // 組織圖、時間軸、魚骨的水平也可以縮到負的；心智圖、邏輯圖、目錄圖只有垂直可以
+  const own = subtree ? snapshot.primaryNode?.style?.structure : null
+  const structure = own && own !== 'inherit' && own !== 'default' ? own : snapshot.doc.layout
+  view.querySelector('[data-spacing="spacingH"]').min = /^(org|fishbone|timeline)/.test(structure) ? '-30' : '2'
   for (const key of ['spacingH', 'spacingV']) {
     const value = local?.[key] ?? snapshot.rootAppearance[key] ?? 30
     setValue(view, `[data-spacing="${key}"]`, value)

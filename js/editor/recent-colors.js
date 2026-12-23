@@ -13,5 +13,7 @@ export function readRecentColors() {
 export function rememberColor(color) {
   if (!/^#[0-9a-f]{6}$/i.test(color)) return
   const recent = readRecentColors().filter(item => item !== color)
-  localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify([color, ...recent].slice(0, 10)))
+  try {
+    localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify([color, ...recent].slice(0, 10)))
+  } catch { /* 空間滿了就不記，不能擋住套顏色 */ }
 }

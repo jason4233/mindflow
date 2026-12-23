@@ -49,7 +49,9 @@ export async function runBatch(ids, action, { busy = new Set() } = {}) {
 /** 批次做完的那句話；done(數字) 只在真的做到至少一份時說。 */
 export function batchText(name, { finished, skipped, left, error }, done) {
   const parts = []
-  if (error) parts.push(finished.length ? `只${name} ${finished.length} 份；剩下的 ${left} 份沒有動（${reasonOf(error)}）。` : `沒有${name}：${reasonOf(error)}，${left} 份都沒有動。`)
+  // 永久刪除是先拿掉內容再改目錄：寫失敗的那一份已經做到一半，不能說它沒有動
+  if (error && !INDEX_ONLY.has(name)) parts.push(`${name}了 ${finished.length} 份，有 1 份做到一半（${reasonOf(error)}），剩下的 ${left - 1} 份沒有動。`)
+  else if (error) parts.push(finished.length ? `只${name} ${finished.length} 份；剩下的 ${left} 份沒有動（${reasonOf(error)}）。` : `沒有${name}：${reasonOf(error)}，${left} 份都沒有動。`)
   else {
     if (finished.length) parts.push(done(finished.length))
     if (left) parts.push(`有 ${left} 份正在處理別的動作，沒有動。`)

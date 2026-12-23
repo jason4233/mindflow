@@ -8,11 +8,12 @@ import { registerOverlay } from './render.js'
 import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 import { getSummaryNodes } from './summary.js'
 import { renderedPositions } from './summary-geometry.js'
-import { RELATION_DEFAULT_STYLE as DEFAULT_STYLE, cubicPoint, normalizePoint, relationArrow, relationDash, relationGeometry } from './relation-geometry.js'
+import { RELATION_CAPS, RELATION_DEFAULT_STYLE as DEFAULT_STYLE, cubicPoint, normalizePoint, relationCap, relationCapTypes, relationDash, relationGeometry, relationHandleRadius, relationLabelBox, relationLabelPoint } from './relation-geometry.js'
 
 export { relationGeometry }
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
+const PICK_HINT = '請點選關聯線的目標節點'
 
 export function createRelationCommand(doc, fromId, toId, overrides = {}) {
   const relation = {
@@ -72,6 +73,14 @@ export function setRelationStyleCommand(doc, relationId, patch) {
   if (patch.width !== undefined || patch.lineWidth !== undefined) stylePatch.width = Number(patch.width ?? patch.lineWidth)
   if (patch.lineStyle || patch.style) stylePatch.lineStyle = patch.lineStyle || patch.style
   return updateRelationCommand(doc, relationId, { style: stylePatch }, '設定關聯線樣式')
+}
+
+export function setRelationCapCommand(doc, relationId, side, type) {
+  const relation = doc.relations?.find(item => item.id === relationId)
+  const valid = (side === 'start' || side === 'end') && RELATION_CAPS.some(([id]) => id === type)
+  // 選到跟現在一樣的不寫欄位：舊檔不會平白多東西
+  if (!valid || !relation || relationCapTypes(relation)[side] === type) return { description: '設定關聯線兩端', do: () => false, undo: () => {} }
+  return updateRelationCommand(doc, relationId, { [`${side}Cap`]: type }, '設定關聯線兩端')
 }
 
 export function deleteNodesWithOverlaysCommand(doc, ids) {
@@ -155,33 +164,52 @@ export function initializeRelations(ctx) {
     const relation = ctx.doc.relations.find(item => item.id === relationId)
     const label = document.querySelector(`[data-relation-label="${cssEscape(relationId)}"]`)
     if (!relation || !label) return false
-    const rect = label.getBoundingClientRect()
-    const input = document.createElement('input')
-    input.className = 'feature-inline-editor'
+    // 會換行、框跟著長高：整段都看得到
+    const input = document.createElement('textarea')
+    input.className = 'feature-inline-editor relation-editor'
+    input.rows = 1
     input.value = relation.label || ''
     input.placeholder = '關聯說明'
-    input.style.left = `${Math.max(8, rect.left - 30)}px`
-    input.style.top = `${Math.max(8, rect.top - 8)}px`
     document.body.append(input)
+    const initial = input.value
+    const text = () => input.value.replace(/[\r\n]+/gu, ' ')
+    const place = () => {
+      const current = document.querySelector(`[data-relation-label="${cssEscape(relationId)}"]`)
+      if (!current) return
+      const rect = current.getBoundingClientRect()
+      input.style.height = 'auto'
+      input.style.height = `${input.scrollHeight + 4}px`
+      const visible = window.visualViewport
+      const bottom = visible ? visible.offsetTop + visible.height : window.innerHeight
+      const clamp = (value, size, limit) => Math.max(8, Math.min(value, limit - size - 8))
+      input.style.left = `${clamp(rect.left + rect.width / 2 - input.offsetWidth / 2, input.offsetWidth, window.innerWidth)}px`
+      input.style.top = `${clamp(rect.top + rect.height / 2 - input.offsetHeight / 2, input.offsetHeight, bottom)}px`
+    }
+    const unfollow = ctx.viewport.subscribe(place)
+    window.visualViewport?.addEventListener('resize', place)
+    input.addEventListener('input', place)
     let finished = false
     const finish = commit => {
       if (finished) return
       finished = true
-      const value = input.value.trim()
+      const value = text().trim()
+      unfollow()
+      window.visualViewport?.removeEventListener('resize', place)
       input.remove()
-      if (commit && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
+      // 開了沒改就離開：原文的換行不能被換成空格
+      if (commit && input.value !== initial && value !== relation.label) ctx.manager.execute(updateRelationCommand(ctx.doc, relationId, { label: value }, '編輯關聯線標籤'))
     }
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); finish(true) }
       if (event.key === 'Escape') { event.preventDefault(); finish(false) }
     })
     input.addEventListener('blur', () => finish(true))
-    input.focus()
+    input.focus({ preventScroll: true })
     input.select()
     return true
   }
 
-  registerOverlay(overlayCtx => drawRelations(overlayCtx, ctx, selectRelation, startLabelEdit))
+  registerOverlay(overlayCtx => drawRelations(overlayCtx, ctx, selectRelation, startLabelEdit), { geometry: true })
 
   ctx.elements.nodesLayer.addEventListener('click', event => {
     const target = event.target.closest('.mind-node')
@@ -190,6 +218,7 @@ export function initializeRelations(ctx) {
     const sourceId = relationSourceId
     relationSourceId = null
     ctx.elements.canvas.classList.remove('is-relation-picking')
+    ctx.notify.dismiss?.(PICK_HINT)
     if (targetId === sourceId) {
       ctx.notify('關聯線不能連到同一節點')
       return
@@ -207,6 +236,7 @@ export function initializeRelations(ctx) {
   ctx.featureHandlers.editRelation = startLabelEdit
   const cancelPicking = () => {
     relationSourceId = null
+    ctx.notify.dismiss?.(PICK_HINT)
     ctx.elements.canvas.classList.remove('is-relation-picking')
     return true
   }
@@ -229,12 +259,19 @@ export function initializeRelations(ctx) {
     state.selectedOverlay = null
     ctx.elements.canvas.classList.add('is-relation-picking')
     // 手機上方有自己的說明條（modes.js）
-    if (!document.body.classList.contains('is-mobile-chrome')) ctx.notify('請點選關聯線的目標節點')
+    if (!document.body.classList.contains('is-mobile-chrome')) ctx.notify(PICK_HINT)
     return true
   })
   // 右鍵選單
   registerAction('relationEditLabel', id => { selectRelation(id); return startLabelEdit(id) })
-  registerAction('relationClearStyle', id => ctx.manager.execute(updateRelationCommand(ctx.doc, id, { style: { ...DEFAULT_STYLE } }, '清除關聯線樣式')))
+  registerAction('relationClearStyle', id => {
+    const relation = ctx.doc.relations.find(item => item.id === id)
+    // 只有選過兩端樣式的線才需要改回預設值
+    const caps = relation?.startCap || relation?.endCap ? { startCap: 'none', endCap: 'triangle' } : {}
+    return ctx.manager.execute(updateRelationCommand(ctx.doc, id, { style: { ...DEFAULT_STYLE }, ...caps }, '清除關聯線樣式'))
+  })
+  registerAction('relationCap', (id, side, type) => ctx.manager.execute(setRelationCapCommand(ctx.doc, id, side, type)))
+  registerAction('getRelationCaps', id => relationCapTypes(ctx.doc.relations.find(item => item.id === id)))
   registerAction('relationRemove', id => {
     if (state.selectedOverlay?.id === id) state.selectedOverlay = null
     return ctx.manager.execute(removeRelationCommand(ctx.doc, id))
@@ -318,23 +355,32 @@ function drawRelations(overlayCtx, appCtx, selectRelation, startLabelEdit) {
     })
     hit.addEventListener('click', event => { event.stopPropagation(); selectRelation(relation.id) })
     hit.addEventListener('dblclick', event => { event.stopPropagation(); selectRelation(relation.id); startLabelEdit(relation.id) })
-    const arrow = svgElement('path', {
-      d: relationArrow(geometry, Number(path.getAttribute('stroke-width'))),
-      class: 'relation-arrow',
-      fill: relation.style?.color || DEFAULT_STYLE.color
+    const caps = relationCapTypes(relation)
+    const lineWidth = Number(path.getAttribute('stroke-width'))
+    const fill = relation.style?.color || DEFAULT_STYLE.color
+    const capElement = (side, name) => svgElement('path', {
+      d: relationCap(caps[side], geometry, side === 'start', lineWidth),
+      class: name,
+      'data-cap': caps[side] === 'triangle' && side === 'end' ? '' : caps[side],
+      fill
     })
-    group.append(hit, path, arrow)
+    const arrows = [capElement('end', 'relation-arrow'), ...(caps.start === 'none' ? [] : [capElement('start', 'relation-tail')])]
+    if (selected) {
+      for (const select of document.querySelectorAll('[data-relation-cap]')) select.value = caps[select.dataset.relationCap]
+    }
+    group.append(hit, path, ...arrows)
 
     if (relation.label || selected) {
+      const size = relationLabelBox(relation.label || '雙擊輸入')
+      const at = relationLabelPoint(positions, geometry, size)
       const label = svgElement('g', {
         class: 'relation-label',
-        transform: `translate(${geometry.label.x} ${geometry.label.y})`,
+        transform: `translate(${at.x} ${at.y})`,
         'data-relation-label': relation.id
       })
-      const width = Math.max(48, Math.min(180, (relation.label || '雙擊輸入').length * 14 + 16))
       label.append(
-        svgElement('rect', { x: -width / 2, y: -13, width, height: 26, rx: 7 }),
-        svgText(relation.label || '雙擊輸入')
+        svgElement('rect', { x: -size.width / 2, y: -size.height / 2, width: size.width, height: size.height, rx: 7 }),
+        svgText(size.lines)
       )
       label.addEventListener('click', event => { event.stopPropagation(); selectRelation(relation.id) })
       label.addEventListener('dblclick', event => { event.stopPropagation(); startLabelEdit(relation.id) })
@@ -360,6 +406,8 @@ function appendRelationHandles(handles, group, relation, geometry, ctx) {
     svgElement('path', { d: `M ${geometry.start.x} ${geometry.start.y} L ${geometry.cp1.x} ${geometry.cp1.y}`, class: 'relation-guide' }),
     svgElement('path', { d: `M ${geometry.end.x} ${geometry.end.y} L ${geometry.cp2.x} ${geometry.cp2.y}`, class: 'relation-guide' })
   )
+  // 線短的時候圓點會剛好蓋在字上：雙擊的第二下點到圓點，一樣是要改字。
+  handles.addEventListener('dblclick', event => { event.stopPropagation(); ctx.featureHandlers.editRelation(relation.id) })
   for (const key of ['cp1', 'cp2']) {
     const point = geometry[key]
     const handle = svgElement('circle', { cx: point.x, cy: point.y, r: 7, class: 'relation-control', 'data-handle': key })
@@ -368,7 +416,8 @@ function appendRelationHandles(handles, group, relation, geometry, ctx) {
   }
   for (const key of ['fromId', 'toId']) {
     const point = key === 'fromId' ? geometry.start : geometry.end
-    const handle = svgElement('circle', { cx: point.x, cy: point.y, r: 6, class: 'relation-endpoint', 'data-handle': key })
+    const radius = relationHandleRadius(relationCapTypes(relation)[key === 'fromId' ? 'start' : 'end'], clamp(relation.style?.width, 1, 8, DEFAULT_STYLE.width))
+    const handle = svgElement('circle', { cx: point.x, cy: point.y, r: radius, class: 'relation-endpoint', 'data-handle': key })
     handle.addEventListener('pointerdown', event => beginEndpointDrag(event, relation, key, geometry, ctx, group, handle))
     handles.append(handle)
   }
@@ -379,6 +428,13 @@ function mirrored(relation, draggedKey, outer) {
   const other = draggedKey === 'cp1' ? 'cp2' : 'cp1'
   const point = normalizePoint(relation[other])
   return { outer, [other]: { x: -point.x, y: point.y } }
+}
+
+function repaintCaps(group, relation, geometry) {
+  const caps = relationCapTypes(relation)
+  const width = Number(group.querySelector('.relation-path')?.getAttribute('stroke-width'))
+  group.querySelector('.relation-arrow')?.setAttribute('d', relationCap(caps.end, geometry, false, width))
+  group.querySelector('.relation-tail')?.setAttribute('d', relationCap(caps.start, geometry, true, width))
 }
 
 function beginControlDrag(event, relation, key, geometry, ctx, group, handle) {
@@ -398,7 +454,7 @@ function beginControlDrag(event, relation, key, geometry, ctx, group, handle) {
     const cp1 = key === 'cp1' ? latest : geometry.cp1
     const cp2 = key === 'cp2' ? latest : geometry.cp2
     group.querySelector('.relation-path')?.setAttribute('d', `M ${geometry.start.x} ${geometry.start.y} C ${cp1.x} ${cp1.y}, ${cp2.x} ${cp2.y}, ${geometry.end.x} ${geometry.end.y}`)
-    group.querySelector('.relation-arrow')?.setAttribute('d', relationArrow({ ...geometry, cp1, cp2 }, Number(group.querySelector('.relation-path')?.getAttribute('stroke-width'))))
+    repaintCaps(group, relation, { ...geometry, cp1, cp2 })
   }
   const disposeEscape = cancelOnEscape(() => {
     cleanupPointer(move, end)
@@ -436,7 +492,7 @@ function beginEndpointDrag(event, relation, key, geometry, ctx, group, handle) {
     handle.setAttribute('cx', latest.x)
     handle.setAttribute('cy', latest.y)
     group.querySelector('.relation-path')?.setAttribute('d', `M ${start.x} ${start.y} C ${geometry.cp1.x} ${geometry.cp1.y}, ${geometry.cp2.x} ${geometry.cp2.y}, ${endPoint.x} ${endPoint.y}`)
-    group.querySelector('.relation-arrow')?.setAttribute('d', relationArrow({ ...geometry, start, end: endPoint }, Number(group.querySelector('.relation-path')?.getAttribute('stroke-width'))))
+    repaintCaps(group, relation, { ...geometry, start, end: endPoint })
   }
   const disposeEscape = cancelOnEscape(() => {
     cleanupPointer(move, end)
@@ -563,9 +619,13 @@ function svgElement(name, attributes = {}) {
   Object.entries(attributes).forEach(([key, value]) => { if (value !== '') element.setAttribute(key, String(value)) })
   return element
 }
-function svgText(value) {
-  const text = svgElement('text', { x: 0, y: 1, 'text-anchor': 'middle', 'dominant-baseline': 'middle' })
-  text.textContent = value
+function svgText(lines) {
+  const text = svgElement('text', { 'text-anchor': 'middle', 'dominant-baseline': 'middle' })
+  lines.forEach((line, index) => {
+    const span = svgElement('tspan', { x: 0, y: (index - (lines.length - 1) / 2) * 16 + 1 })
+    span.textContent = line
+    text.append(span)
+  })
   return text
 }
 function cleanupPointer(move, end) {

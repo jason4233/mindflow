@@ -98,7 +98,7 @@ test('375×812 touch 實測', async t => {
       await dispatchTouch(cdp, 'touchEnd', [])
       const menu = page.locator('.context-menu')
       await menu.waitFor({ state: 'visible' })
-      assert.match(await menu.textContent(), /添加下級節點/u)
+      assert.match(await menu.textContent(), /新增下級節點/u)
     })
   })
 

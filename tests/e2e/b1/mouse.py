@@ -217,7 +217,7 @@ def d014(page):
     page.mouse.click(120, 500)
     page.mouse.dblclick(*line_point(page, .35, 3))
     page.wait_for_timeout(300)
-    assert page.locator('input.feature-inline-editor').count() == 1, '雙擊線沒有出現改字框'
+    assert page.locator('textarea.feature-inline-editor').count() == 1, '雙擊線沒有出現改字框'
     page.keyboard.type('先後關係'); page.keyboard.press('Enter')
     assert doc(page)['relations'][0]['label'] == '先後關係'
     assert len(doc(page)['root']['children']) == nodes, '雙擊線建出了節點'

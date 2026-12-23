@@ -8,7 +8,8 @@ import { getNodeAppearance, getTheme } from './themes.js'
 
 export const TEXT_FORMAT_KEYS = Object.freeze(['bold', 'italic', 'underline', 'strike'])
 
-const FORMAT_TAGS = { bold: ['b', 'strong'], italic: ['i', 'em'], underline: ['u'], strike: ['s', 'strike'], textColor: [] }
+// highlight（螢光底色）沒有整個節點的樣式欄位，只存在 richText 裡
+const FORMAT_TAGS = { bold: ['b', 'strong'], italic: ['i', 'em'], underline: ['u'], strike: ['s', 'strike'], textColor: [], highlight: [] }
 const DECORATION = { underline: 'underline', strike: 'line-through' }
 const TOKEN = /<[^>]*>|[^<]+/gu
 const HAS_FORMATTING = /<(b|strong|i|em|u|s|strike|span)\b/i
@@ -31,6 +32,7 @@ function stripDeclaration([name, value], key) {
   if (key === 'bold' && name === 'font-weight') return null
   if (key === 'italic' && name === 'font-style') return null
   if (key === 'textColor' && name === 'color') return null
+  if (key === 'highlight' && (name === 'background-color' || name === 'background')) return null
   if (DECORATION[key] && /^text-decoration(-line)?$/u.test(name)) {
     const rest = value.split(/\s+/u).filter(word => word !== DECORATION[key])
     return rest.some(word => Object.values(DECORATION).includes(word)) ? [name, rest.join(' ')] : null
@@ -62,6 +64,14 @@ export function stripRichFormat(html, keys) {
     if (keep) output += style ? `<${tag.name} style="${style};">` : `<${tag.name}>`
   }
   return HAS_FORMATTING.test(output) ? output : null
+}
+
+const HIGHLIGHT_COLOR = /^#[0-9a-f]{6}$/iu
+
+// 每一段字各包一層：換行用的 <br>、<div> 照原樣，底色才會每一行都有。
+export function paintHighlight(html, plainText, color) {
+  const source = html || String(plainText ?? '').replace(/&/gu, '&amp;').replace(/</gu, '&lt;').replace(/>/gu, '&gt;').replace(/\r?\n/gu, '<br>')
+  return source.replace(TOKEN, token => (token.startsWith('<') || !token.trim() ? token : `<span style="background-color: ${color};">${token}</span>`))
 }
 
 function applyTag(current, key, name, declarations) {
@@ -127,6 +137,7 @@ export function formatNodesCommand(doc, ids, patch, index = null) {
           const appearance = appearanceOf(doc, context)
           const style = structuredCloneSafe(node.style)
           for (const key of keys) {
+            if (key === 'highlight') continue
             if (patch[key] === undefined) delete style[key]
             else if (appearance[key] !== patch[key]) style[key] = patch[key]
           }
@@ -134,6 +145,8 @@ export function formatNodesCommand(doc, ids, patch, index = null) {
           const stripped = node.richText ? stripRichFormat(node.richText, keys) : null
           const touched = Boolean(node.richText) && stripped !== stripRichFormat(node.richText, [])
           const next = { style, richText: touched ? stripped : node.richText }
+          const color = patch.highlight
+          if (HIGHLIGHT_COLOR.test(color || '') && node.text.trim()) next.richText = paintHighlight(next.richText, node.text, color.toLowerCase())
           const previous = { style: structuredCloneSafe(node.style), richText: node.richText }
           return JSON.stringify(next) === JSON.stringify(previous) ? null : { node, previous, next }
         }).filter(Boolean)

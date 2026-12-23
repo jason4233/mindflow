@@ -142,32 +142,67 @@ export function initializeSummaries(ctx) {
     const summary = ctx.doc.summaries.find(item => item.id === id)
     const label = document.querySelector(`[data-summary-node="${cssEscape(id)}"]`)
     if (!summary || !label) return false
-    const rect = label.getBoundingClientRect()
-    const input = document.createElement('input')
-    input.className = 'feature-inline-editor'
+    // 輸入框就擺在收下之後字會出現的位置：同一邊、同樣大小、跟著字長大
+    const input = document.createElement('textarea')
+    input.className = 'feature-inline-editor summary-editor'
+    input.rows = 1
     input.value = summary.text
-    input.style.left = `${rect.left}px`
-    input.style.top = `${rect.top}px`
     document.body.append(input)
+    // 概要只有一行：貼進來的換行當空格
+    const initial = input.value
+    const text = () => input.value.replace(/[\r\n]+/gu, ' ')
+    const labelElement = () => document.querySelector(`[data-summary-node="${cssEscape(id)}"]`)
+    ctx.featureState.editingSummary = id
+    const place = () => {
+      const current = labelElement()
+      if (!current) return
+      current.classList.add('is-being-edited')
+      // 拿看不見的那張標籤量大小，跟收下後一模一樣
+      current.textContent = text() || '概要'
+      const canvas = ctx.elements.canvas.getBoundingClientRect()
+      const { panX, panY, zoom } = ctx.viewport.getState()
+      const side = current.dataset.summarySide
+      const shift = side === 'left' ? '-100%, -50%' : side === 'bottom' ? '-50%, 0' : side === 'top' ? '-50%, -100%' : '0, -50%'
+      input.style.width = `${current.offsetWidth}px`
+      input.style.height = `${current.offsetHeight}px`
+      input.style.left = `${canvas.left + panX + parseFloat(current.style.left) * zoom}px`
+      input.style.top = `${canvas.top + panY + parseFloat(current.style.top) * zoom}px`
+      // 縮很小的時候字仍照原大小，才看得清楚自己打什麼
+      input.style.transform = `scale(${Math.max(1, zoom)}) translate(${shift})`
+    }
+    const unfollow = ctx.viewport.subscribe(place)
+    const keepVisible = () => keepEditorVisible(input, ctx)
+    window.visualViewport?.addEventListener('resize', keepVisible)
+    input.addEventListener('input', () => { place(); keepVisible() })
+    keepVisible()
     let finished = false
     const finish = commit => {
       if (finished) return
       finished = true
-      const value = input.value.trim() || '概要'
+      const value = text().trim() || '概要'
+      unfollow()
+      window.visualViewport?.removeEventListener('resize', keepVisible)
+      ctx.featureState.editingSummary = null
+      const current = labelElement()
+      if (current) {
+        current.classList.remove('is-being-edited')
+        current.textContent = summary.text || '概要'
+      }
       input.remove()
-      if (commit && value !== summary.text) ctx.manager.execute(updateSummaryCommand(ctx.doc, id, { text: value }, '編輯概要文字'))
+      // 開了沒改就離開：原文的換行不能被換成空格
+      if (commit && input.value !== initial && value !== summary.text) ctx.manager.execute(updateSummaryCommand(ctx.doc, id, { text: value }, '編輯概要文字'))
     }
     input.addEventListener('keydown', event => {
       if (event.key === 'Enter') { event.preventDefault(); finish(true) }
       if (event.key === 'Escape') { event.preventDefault(); finish(false) }
     })
     input.addEventListener('blur', () => finish(true))
-    input.focus()
+    input.focus({ preventScroll: true })
     input.select()
     return true
   }
 
-  registerOverlay(overlayCtx => drawSummaries(overlayCtx, ctx, selectSummary, editSummary))
+  registerOverlay(overlayCtx => drawSummaries(overlayCtx, ctx, selectSummary, editSummary), { geometry: true })
   ctx.featureHandlers.removeSummary = id => ctx.manager.execute(removeSummaryCommand(ctx.doc, id))
   ctx.featureHandlers.editSummary = editSummary
 
@@ -207,6 +242,7 @@ function drawSummaries(overlayCtx, appCtx, selectSummary, editSummary) {
     label.dataset.summaryNode = summary.id
     if (summaryMapRoot) label.dataset.mapRoot = summaryMapRoot
     label.textContent = summary.text || '概要'
+    if (appCtx.featureState.editingSummary === summary.id) label.classList.add('is-being-edited')
     // 標籤錨點在括號外側；由 CSS 依 data-summary-side 決定往哪個方向對齊（右：靠左緣、左：靠右緣、下／上：水平置中）
     label.dataset.summarySide = geometry.side
     label.style.left = `${geometry.labelX}px`
@@ -282,6 +318,22 @@ function beginBoundaryDrag(event, summary, parent, edge, geometry, ctx, control)
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
   window.addEventListener('pointercancel', end)
+}
+
+// 打字中的框被畫面邊緣、頂列或鍵盤擋住：挪畫布，框本身的位置不變（收下後字就在同一個地方）
+function keepEditorVisible(input, ctx) {
+  const box = input.getBoundingClientRect()
+  const canvas = ctx.elements.canvas.getBoundingClientRect()
+  const visible = window.visualViewport
+  const bottom = Math.min(canvas.bottom, visible ? visible.offsetTop + visible.height : window.innerHeight) - 8
+  const header = document.querySelector('#editor-toolbar')?.getBoundingClientRect()
+  const top = Math.max(canvas.top, header?.bottom || 0) + 8
+  const shift = (start, end, min, max) => end - start > max - min ? min - start : start < min ? min - start : end > max ? max - end : 0
+  const dx = shift(box.left, box.right, canvas.left + 8, canvas.right - 8)
+  const dy = shift(box.top, box.bottom, top, bottom)
+  if (!dx && !dy) return
+  const { panX, panY } = ctx.viewport.getState()
+  ctx.viewport.setPan(panX + dx, panY + dy)
 }
 
 function svgElement(name, attributes = {}) {

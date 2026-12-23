@@ -1,19 +1,24 @@
 /* GAMMA：佈局切換、Layout 面板、大綱檢視與小地圖。 */
 
+/* 位置和連線由 render.js 逐格寫入（同一格畫面），這裡不能再加過渡 */
 .mind-node.is-layout-moving {
   z-index: 2;
-  transition: left 300ms cubic-bezier(.2, .8, .2, 1), top 300ms cubic-bezier(.2, .8, .2, 1);
   will-change: left, top;
 }
 
-.connections-layer.is-layout-transitioning .connection-path {
-  animation: gamma-connection-in 300ms ease-out both;
+/* 只有新出現的淡入、不見的淡出；原本就有的線一直都在。不留最後一格，演示的淡化才蓋得過 */
+.connection-path.is-entering,
+.mind-node.is-entering { animation: mind-enter 200ms ease-out backwards; }
+.connection-leaving {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  pointer-events: none;
+  animation: mind-leave 200ms ease-out forwards;
 }
 
-@keyframes gamma-connection-in {
-  0%, 28% { opacity: 0; }
-  100% { opacity: 1; }
-}
+@keyframes mind-enter { from { opacity: 0; } }
+@keyframes mind-leave { to { opacity: 0; } }
 
 .layout-panel-section { padding-top: 2px; }
 
@@ -382,8 +387,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mind-node.is-layout-moving { transition-duration: 0ms; }
-  .connections-layer.is-layout-transitioning .connection-path { animation: none; }
   .layout-card { transition-duration: 0ms; }
 }
 
@@ -415,3 +418,6 @@
   .outline-tools button { min-height: 44px; min-width: 72px; }
   .outline-list { padding-bottom: calc(var(--mobile-keyboard-inset, 0px) + 140px); }
 }
+
+/* 大綱打字中：切換檢視的浮鈕先讓開，不蓋住正在打的那列 */
+body.is-mobile-chrome:has(.outline-list:focus-within) .viewmode-control { visibility: hidden; }

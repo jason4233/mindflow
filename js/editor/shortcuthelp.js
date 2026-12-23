@@ -55,40 +55,28 @@ function createMoreMenu(ctx) {
   menu.hidden = true
   menu.innerHTML = `
     <button type="button" data-more-action="focusMode"><span>專注</span><kbd>Esc 退出</kbd></button>
-    <button type="button" data-more-placeholder="團隊協作"><span>團隊協作</span><small>即將推出</small></button>
     <button type="button" data-more-action="findReplace"><span>尋找與取代</span><kbd>Ctrl+F</kbd></button>
     <button type="button" data-more-action="history"><span>歷史版本</span><kbd>Shift+Alt+H</kbd></button>
     <button type="button" data-more-action="duplicateDocument"><span>建立副本</span></button>
     <button type="button" data-more-action="tidyLayout"><span>一鍵整理</span><kbd>Ctrl+Shift+L</kbd></button>
-    <label class="more-toggle"><span>顯示評論</span><input type="checkbox" data-comment-toggle checked><i></i></label>
     <button type="button" data-more-action="shortcutHelp"><span>快速鍵</span><kbd>?</kbd></button>
     <button type="button" data-more-action="syncSettings"><span>同步設定</span><small>GitHub</small></button>
-    <footer><span data-comment-count>評論 0</span><span data-node-count>節點 0</span></footer>`
+    <footer><span data-node-count>節點 0</span></footer>`
   document.body.append(menu)
 
   const updateCounts = () => {
     let nodes = 0
-    let comments = 0
-    walkNodes(ctx.doc.root, node => {
-      nodes += 1
-      if (Array.isArray(node.comments)) comments += node.comments.length
-    })
-    menu.querySelector('[data-comment-count]').textContent = `評論 ${comments}`
+    walkNodes(ctx.doc.root, () => { nodes += 1 })
     menu.querySelector('[data-node-count]').textContent = `節點 ${nodes}`
   }
   const close = () => { menu.hidden = true }
   menu.addEventListener('click', event => {
     const actionButton = event.target.closest('[data-more-action]')
-    const placeholder = event.target.closest('[data-more-placeholder]')
-    if (placeholder) { ctx.notify(`${placeholder.dataset.morePlaceholder}尚未接入`); close(); return }
     if (!actionButton) return
     const action = actionButton.dataset.moreAction
     close()
     const result = runAction(action)
     if (result === false && action === 'tidyLayout') ctx.notify('一鍵整理模組尚未接入')
-  })
-  menu.querySelector('[data-comment-toggle]').addEventListener('change', event => {
-    document.body.classList.toggle('hide-comments', !event.target.checked)
   })
   document.addEventListener('pointerdown', event => {
     const moreButton = document.querySelector('#more-button')

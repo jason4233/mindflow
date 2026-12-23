@@ -11,12 +11,13 @@ import {
 } from './store.js'
 import { batchText, documentActions, failureText, runBatch } from './document-actions.mjs'
 import { searchDocuments } from './search.js'
+import { blankDocument } from './editor/new-map.mjs'
 import {
   createDocumentFromTemplate,
   MIND_FLOW_TEMPLATES,
   TEMPLATE_CATEGORIES
 } from './templates.js'
-import { createDefaultDoc, createId } from './editor/model.js'
+import { createId } from './editor/model.js'
 import { documentToSvg } from './io/export.js'
 import {
   importNativeFile,
@@ -53,6 +54,8 @@ const elements = {
   trashCount: document.querySelector('#trash-count'),
   confirmDialog: document.querySelector('#confirm-dialog'),
   confirmMessage: document.querySelector('#confirm-dialog-message'),
+  confirmTitle: document.querySelector('#confirm-dialog-title'),
+  confirmButton: document.querySelector('#confirm-delete'),
   toast: document.querySelector('#dashboard-toast')
 }
 
@@ -69,6 +72,8 @@ const state = {
   categoryId: 'all',
   query: '',
   pendingDeleteId: null,
+  // 清空回收筒問的那幾份，是當下看到的那幾列
+  pendingEmpty: null,
   toastTimer: null,
   searchTimer: null,
   renderedQuery: '',
@@ -212,9 +217,12 @@ function bindEvents() {
   })
 
   elements.confirmDialog.addEventListener('close', () => {
-    const id = state.pendingDeleteId
+    const { pendingDeleteId: id, pendingEmpty: rows } = state
     state.pendingDeleteId = null
-    if (elements.confirmDialog.returnValue === 'confirm' && id) deleteForever(id)
+    state.pendingEmpty = null
+    if (elements.confirmDialog.returnValue !== 'confirm') return
+    if (rows) void emptyTrash(rows)
+    else if (id) void deleteForever(id)
   })
 }
 
@@ -244,6 +252,25 @@ async function performMany(ids, name, action, done, undo = null) {
 }
 
 const deleteForever = id => perform(id, '永久刪除', () => documentActions.deleteForever(id), '文件已永久刪除。')
+
+/** 清空回收筒：一份一份永久刪。按下去之前被同步或別的分頁還原、改過的不刪；寫不進去就停，講清楚刪了幾份。 */
+function emptyTrash(rows) {
+  const seen = new Map(rows.map(meta => [meta.id, meta]))
+  const untouched = ({ id, deletedAt, updatedAt }) => listTrashedDocuments().some(row => row.id === id && row.deletedAt === deletedAt && row.updatedAt === updatedAt)
+  return performMany([...seen.keys()], '永久刪除', async id => untouched(seen.get(id)) && documentActions.deleteForever(id), count => `已永久刪除 ${count} 份文件。`)
+}
+
+function confirmEmptyTrash() {
+  const rows = listTrashedDocuments()
+  if (!rows.length) return
+  state.pendingDeleteId = null
+  state.pendingEmpty = rows
+  elements.confirmTitle.textContent = '清空回收筒？'
+  elements.confirmMessage.textContent = `回收筒裡的 ${rows.length} 份文件會永久刪除，刪了拿不回來。`
+  elements.confirmButton.textContent = `永久刪除 ${rows.length} 份`
+  elements.confirmDialog.returnValue = ''
+  elements.confirmDialog.showModal()
+}
 
 function render() {
   updateNavigationCounts()
@@ -459,7 +486,21 @@ function createCardMenu(meta, card, titleContainer) {
     menuButton('移到回收筒', () => trashOne(meta), 'danger-menu-item')
   )
   details.append(summary, popover)
+  details.addEventListener('toggle', () => { if (details.open) placeCardMenu(summary, popover) })
   return details
+}
+
+// 下面放不下就往上開；上下都放不下就挑大的那邊、裡面捲
+function placeCardMenu(summary, popover) {
+  popover.classList.remove('is-up')
+  popover.style.maxHeight = ''
+  const anchor = summary.getBoundingClientRect()
+  const height = popover.offsetHeight
+  const below = window.innerHeight - anchor.bottom - 8
+  if (height <= below) return
+  const above = anchor.top - 8
+  if (above > below) popover.classList.add('is-up')
+  if (height > Math.max(above, below)) popover.style.maxHeight = `${Math.max(above, below)}px`
 }
 
 function createTrashActions(meta) {
@@ -601,6 +642,9 @@ function beginInlineRename(meta, card, titleContainer, details) {
 
 function confirmPermanentDelete(meta) {
   state.pendingDeleteId = meta.id
+  state.pendingEmpty = null
+  elements.confirmTitle.textContent = '永久刪除文件？'
+  elements.confirmButton.textContent = '永久刪除'
   elements.confirmMessage.textContent = `「${meta.title}」與其中所有節點將永久刪除，此操作無法復原。`
   if (typeof elements.confirmDialog.showModal === 'function') {
     // 保險：上一次按的「永久刪除」先清掉，這次按 Esc 關掉才不會被當成確定（目前的 Chromium 自己會清）
@@ -635,7 +679,7 @@ function createStored(source) {
 }
 
 /** 建好才打開；這台裝置寫不進去就留在首頁說清楚。 */
-function createAndOpen(source = createDefaultDoc()) {
+function createAndOpen(source = blankDocument()) {
   try {
     openDocument(createStored(source).id)
   } catch (error) {
@@ -690,8 +734,16 @@ function initializeImportEntry() {
       openDocument(doc.id, '', carried)
     } catch (error) {
       console.error('MindFlow 匯入失敗', error)
-      showToast(importFailureMessage(file.name, error))
+      const message = importFailureMessage(file.name, error)
+      // 長的訊息是要照著做的步驟，多留一下
+      showToast(message, null, message.length > 60 ? 12_000 : undefined)
+      return message
     }
+  }
+  // 電腦版雙擊 .mindflow 檔：主程式讀好內容交進來，跟手動匯入走同一條路
+  window.__mindflowOpenFile = async ({ name, text }) => {
+    const message = await importFile(new File([text], name))
+    return message ? { ok: false, message } : { ok: true }
   }
   input.addEventListener('change', () => {
     const file = input.files?.[0]
@@ -700,8 +752,27 @@ function initializeImportEntry() {
   })
   // 拖檔進首頁＝匯入；一律擋掉預設行為，免得瀏覽器直接把檔案打開
   const carriesFiles = event => Array.from(event.dataTransfer?.types || []).includes('Files')
-  window.addEventListener('dragover', event => { if (carriesFiles(event)) event.preventDefault() })
+  // 拖檔案進來時看得出可以放；離開、放下、按 Esc 都收掉
+  const dropHint = document.createElement('div')
+  dropHint.className = 'drop-import-hint'
+  dropHint.textContent = '放開就匯入'
+  dropHint.hidden = true
+  document.body.append(dropHint)
+  let hintTimer = 0
+  const hideDropHint = () => { window.clearTimeout(hintTimer); dropHint.hidden = true }
+  window.addEventListener('dragover', event => {
+    if (!carriesFiles(event)) return
+    event.preventDefault()
+    dropHint.hidden = false
+    // 拖著檔案時這個事件一直來；沒再來＝拖走了或取消了（有時收不到 dragleave）
+    window.clearTimeout(hintTimer)
+    hintTimer = window.setTimeout(hideDropHint, 600)
+  })
+  // relatedTarget 空的＝離開整個視窗；在頁面裡換元素不算
+  window.addEventListener('dragleave', event => { if (!event.relatedTarget) hideDropHint() })
+  window.addEventListener('dragend', hideDropHint)
   window.addEventListener('drop', event => {
+    hideDropHint()
     if (!carriesFiles(event)) return
     event.preventDefault()
     const file = event.dataTransfer.files[0]
@@ -824,7 +895,7 @@ function closeCardMenus() {
   document.querySelectorAll('.card-menu[open]').forEach(menu => { menu.open = false })
 }
 
-function showToast(message, undo = null) {
+function showToast(message, undo = null, duration = undo ? 8000 : 3200) {
   window.clearTimeout(state.toastTimer)
   elements.toast.textContent = message
   if (undo) {
@@ -835,7 +906,7 @@ function showToast(message, undo = null) {
     elements.toast.append(button)
   }
   elements.toast.hidden = false
-  state.toastTimer = window.setTimeout(() => { elements.toast.hidden = true }, undo ? 8000 : 3200)
+  state.toastTimer = window.setTimeout(() => { elements.toast.hidden = true }, duration)
 }
 
 function markActiveResult(index) {
@@ -912,7 +983,9 @@ function initializeListTools() {
   select.id = 'select-documents'
   const tools = document.createElement('div')
   tools.className = 'list-tools'
-  tools.append(sort, select)
+  const empty = menuButton('清空回收筒', confirmEmptyTrash, 'empty-trash')
+  empty.id = 'empty-trash'
+  tools.append(sort, select, empty)
   elements.count.before(tools)
   tools.append(elements.count)
 
@@ -942,6 +1015,7 @@ function initializeListTools() {
     sort.hidden = !listing || (state.view !== 'documents' && state.view !== 'favorites') || state.selecting
     const total = state.view === 'trash' ? listTrashedDocuments().length : listDocuments({ favoritesOnly: state.view === 'favorites' }).length
     select.hidden = !listing || state.selecting || total === 0
+    empty.hidden = !listing || state.view !== 'trash' || state.selecting || total === 0
     bar.hidden = !listing || !state.selecting
     count.textContent = `已選 ${state.selected.size} 份`
     act.textContent = state.view === 'trash' ? '還原' : '移到回收筒'
@@ -1026,3 +1100,6 @@ function ensurePhaseCStyles() {
   link.dataset.phasecStyles = 'true'
   document.head.append(link)
 }
+
+// 按鈕都接好了：剛剛太早按的那一下（early-taps.js）現在補做。
+window.dispatchEvent(new Event('mindflow:ready'))

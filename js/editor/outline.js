@@ -1,6 +1,7 @@
 /**
  * 大綱檢視：與心智圖共用同一份 Doc，文字與層級異動全部走 command。
  */
+import { caretRect as caretLine } from './live-size.js'
 import { addChild, addSiblingAfter, moveNode, toggleCollapse, updateRichText, updateText } from './commands.js'
 import { isImeKey } from '../ime.js'
 import { findNode, findNodeContext, getFloatingMeta } from './model.js'
@@ -47,7 +48,7 @@ class OutlineController {
           <button type="button" data-outline-all="expand">全部展開</button>
           <button type="button" data-outline-all="collapse">全部收起</button>
         </div>
-        <span>Tab 縮排 · Enter 同級 · Shift+Tab 提一層 · Alt+↑↓ 搬移</span>
+        <span class="key-hint">Tab 縮排 · Enter 同級 · Shift+Tab 提一層 · Alt+↑↓ 搬移</span>
       </header>
       <div class="outline-list" data-outline-list role="tree" aria-label="文件大綱"></div>`
     this.list = this.container.querySelector('[data-outline-list]')
@@ -308,6 +309,9 @@ class OutlineController {
     for (const type of ['pointerdown', 'mousedown']) bar.addEventListener(type, event => event.preventDefault())
     document.body.append(bar)
     this.list.addEventListener('focusin', () => { bar.hidden = false })
+    const keep = () => requestAnimationFrame(() => keepCaretAboveBars(this.list))
+    for (const type of ['focusin', 'input']) this.list.addEventListener(type, keep)
+    window.visualViewport?.addEventListener('resize', keep)
     this.list.addEventListener('focusout', event => {
       if (!this.list.contains(event.relatedTarget)) bar.hidden = true
     })
@@ -474,6 +478,23 @@ class OutlineController {
   close() {
     this.opened = false
     this.container.hidden = true
+  }
+}
+
+// 手機打字的那一行要在浮在下面的工具列上方
+function keepCaretAboveBars(list) {
+  if (!document.body.classList.contains('is-mobile-chrome')) return
+  const editor = document.activeElement?.closest?.('[data-outline-text]')
+  if (!editor || !list.contains(editor)) return
+  const line = caretLine(editor)
+  if (!line) return
+  const visible = window.visualViewport
+  const tops = [...document.querySelectorAll('.mobile-bottom-toolbar, .outline-indent-bar:not([hidden])')]
+    .map(bar => bar.getBoundingClientRect()).filter(box => box.height).map(box => box.top)
+  const under = line.bottom - (Math.min(visible ? visible.offsetTop + visible.height : window.innerHeight, ...tops) - 8)
+  if (under <= 0) return
+  for (let box = editor.parentElement; box; box = box.parentElement) {
+    if (box.scrollHeight > box.clientHeight && /auto|scroll/.test(getComputedStyle(box).overflowY)) { box.scrollTop += under; return }
   }
 }
 

@@ -163,6 +163,25 @@ export function startPageIndex(pages, root, nodeId) {
   return 0
 }
 
+/**
+ * 最前面的兩頁（不是畫布上的範圍）：標題頁，加上第一層分支的格狀總覽。
+ * 第一層只有 0 或 1 個就沒有總覽。沒有作者資料，所以只放中心主題和最後修改日。
+ */
+export function openingPages(doc) {
+  const root = doc?.root
+  if (!root) return []
+  const page = (kind, label, extra) => ({ kind, label, branchId: null, ids: [], ...extra })
+  const date = new Date(doc.updatedAt)
+  const title = page('title', '標題', {
+    title: String(root.text || '').trim() || doc.title || '',
+    date: Number.isNaN(date.getTime()) ? '' : `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`
+  })
+  const branches = (root.children || []).filter(child => !getFloatingMeta(child))
+  if (branches.length < 2) return [title]
+  const cells = branches.map(child => ({ id: child.id, text: String(child.text || '').trim() || '（沒有文字）' }))
+  return [title, page('overview', '總覽', { cells })]
+}
+
 // 這一頁上收合起來、沒顯示的節點總數
 export function hiddenCount(root, ids) {
   const wanted = new Set(ids)

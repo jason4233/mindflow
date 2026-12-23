@@ -162,6 +162,16 @@ def goto_page(page, index):
     page.wait_for_timeout(350)
 
 
+# 最前面是標題頁、總覽頁（6D B161/B162）：要驗畫布內容的先翻到第一張畫布頁，回傳它是第幾頁
+def first_map(page):
+    for _ in range(3):
+        if not page.locator('.presentation-slide').is_visible():
+            break
+        page.keyboard.press('ArrowRight')
+        page.wait_for_timeout(350)
+    return state(page)['index']
+
+
 @case
 def leftright_desktop(browser):
     page = open_app(browser, SMALL)
@@ -176,6 +186,7 @@ def leftright_desktop(browser):
     goto_page(page, last)
     tap(page, .8, .15); expect(state(page)['index'] == last and state(page)['active'], f'最後一頁點右 {state(page)}')
     goto_page(page, 0)
+    first_map(page)
     # 連結、備註不翻頁
     for selector in ['a.node-link', 'button.node-attachment-button']:
         before = state(page)['index']
@@ -192,10 +203,10 @@ def leftright_phone(browser):
     enter(page)
     tap(page, .15); expect(state(page)['index'] == 0 and state(page)['active'], '第一頁點左')
     # 手指直接點在節點上：照樣照位置翻頁，不選取、不跳節點工具
-    tap(page, .85)
+    first = first_map(page)
     x, y = page.locator('.mind-node.is-presentation-visible').evaluate_all('els => els.map(e => e.getBoundingClientRect()).map(r => [r.left + 6, r.top + r.height / 2]).find(p => p[0] > 0 && (p[0] < innerWidth / 3 || p[0] > innerWidth * 2 / 3))')
     page.touchscreen.tap(x, y); page.wait_for_timeout(500)
-    expect(state(page)['index'] == (0 if x < 130 else 2) and not page.locator('.mind-node.is-selected').count() and not page.locator('.touch-node-actions').is_visible(), f'點節點要翻頁 x={x} {state(page)}')
+    expect(state(page)['index'] == (first - 1 if x < 130 else first + 1) and not page.locator('.mind-node.is-selected').count() and not page.locator('.touch-node-actions').is_visible(), f'點節點要翻頁 x={x} {state(page)}')
     goto_page(page, 0)
     tap(page, .85); expect(state(page)['index'] == 1, f'右三分之一下一頁 {state(page)}')
     tap(page, .15); expect(state(page)['index'] == 0, '左三分之一上一頁')
@@ -264,6 +275,7 @@ def clean_screen(browser):
         view = page.evaluate('document.querySelector("#world").style.transform')
         before = saved(page)
         enter(page)
+        first_map(page)
         shot(page, 'item5-clean')
         visible = [s for s in CHROME if any(page.locator(s).nth(i).is_visible() for i in range(page.locator(s).count()))]
         expect(not visible, f'演示中還看得到 {visible}')
@@ -368,6 +380,7 @@ def collapsed_note(browser):
         page = open_app(browser, FOLD, phone)
         before = saved(page)
         enter(page)
+        first_map(page)
         note = page.locator('[data-presentation-note]')
         expect(note.is_visible() and note.inner_text() == '這裡還有 3 個收起來的節點', f'收合提示 {note.count() and note.inner_text()}')
         shot(page, 'item6-note')

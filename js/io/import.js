@@ -1,6 +1,7 @@
 /**
  * MindFlow 文件的純邏輯匯入器；解析 JSON／TXT／Markdown，不存取 DOM 或檔案系統。
  */
+import { backupDocuments, parseBackupPayload } from '../mobile-backup.mjs'
 import { isLayoutName } from '../editor/layout.js'
 import { FLOATING_PREFIX, deserializeDoc } from '../editor/model.js'
 import { getCustomThemeList, themeIds } from '../editor/themes.js'
@@ -24,10 +25,25 @@ export function importDocumentJson(json) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('MindFlow JSON 必須是文件物件')
   }
-  if (!raw.root || typeof raw.root !== 'object' || Array.isArray(raw.root)) {
+  const hasRoot = Boolean(raw.root) && typeof raw.root === 'object' && !Array.isArray(raw.root)
+  // 有 root 的就是一張圖（裡面多了什麼欄位都不管）；沒有的才看是不是整份備份，講清楚要去哪裡放回來
+  const backup = hasRoot ? null : parseBackupPayload(raw)
+  if (backup) {
+    throw new ImportError(`這是整份備份（裡面有 ${backupDocuments(backup.entries).length} 份圖），不是單一張圖。請在手機的 MindFlow 打開「設定 → 手機備份 → 從檔案還原」放回去。`)
+  }
+  if (!hasRoot) {
     throw new ImportError('這不是 MindFlow 的檔：裡面沒有心智圖')
   }
+  // 整份沒有一個節點有內容的空殼，匯進來只會是一張空白的圖
+  if (!hasContent(raw.root)) throw new ImportError('這不是 MindFlow 的檔：裡面沒有心智圖')
   return deserializeDoc(raw)
+}
+
+// 空字串的文字也算（本來就是空白的圖）
+function hasContent(node) {
+  if (!node || typeof node !== 'object') return false
+  if (typeof node.text === 'string' || node.richText || node.image || node.notes || node.link || node.icons?.length) return true
+  return Array.isArray(node.children) && node.children.some(hasContent)
 }
 
 /**
@@ -71,7 +87,48 @@ export function importTextFile(extension, bytes, name) {
   if (guessedBig5(bytes)) notices.push(GUESS_NOTICE)
   if (!doc.own && /\\[n0s\\]/u.test(source)) notices.push(OLD_TEXT_NOTICE)
   if (notices.length) doc.notice = notices.join('\n')
+  const pictures = extension === '.md' && !doc.own ? webImages(source) : []
+  if (pictures.length) doc.dropped = pictures.map(name => `圖片：「${name}」（網路圖片，沒有下載，網址留在文字裡）`)
   return doc
+}
+
+// 前面有反斜線的是跳脫；括號寫法要收尾才算。說明裡的中括號、網址裡的圓括號各容一層
+const MARKDOWN_IMAGE = /(?<!\\)(?:!\[((?:[^[\]\n]|\[[^[\]\n]*\])*)\](?:\([ \t]*(?:<([^<>\n]*)>|((?:[^\s()]|\([^\s()]*\))+))(?:\s+(?:"[^"]*"|'[^']*'|\([^()]*\)))?\s*\)|\[([^\]\n]*)\]|(?![[(]))|<img\b(?:"[^"]*"|'[^']*'|[^>"'])*>)/giu
+
+// 屬性一個一個讀過去，引號裡的字才不會被當成另一個屬性。同名的取第一個
+function tagAttributes(tag) {
+  const found = new Map()
+  for (const [, name, double, single, bare] of tag.slice(4).matchAll(/([^\s"'=<>/`]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gu)) {
+    const key = name.toLowerCase()
+    if (!found.has(key)) found.set(key, double ?? single ?? bare ?? '')
+  }
+  return found
+}
+
+/** Markdown 裡的網路圖片叫什麼（說明文字，沒有就用檔名）；只點名，不下載。 */
+function webImages(source) {
+  // 程式碼與註解裡的寫法只是舉例，不是圖。縮排四格的清單項目是節點，其他縮排四格的當程式碼（寧可少報）
+  const text = source
+    .replace(/^[ \t]*(`{3,}|~{3,})[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gmu, '')
+    .replace(/^(?: {4}|\t)(?![ \t]*(?:[-*+]|\d+[.)])[ \t]).*$/gmu, '')
+    .replace(/<!--[\s\S]*?-->|`[^`\n]*`/gu, '')
+  const key = label => label.trim().replace(/\s+/gu, ' ').toLowerCase()
+  const refs = new Map([...text.matchAll(/^[ \t]{0,3}\[([^\]]+)\]:[ \t]*<?([^\s>]+)/gmu)].map(match => [key(match[1]), match[2]]))
+  const found = new Map()
+  for (const match of text.matchAll(MARKDOWN_IMAGE)) {
+    const tag = match[0].startsWith('<')
+    const attributes = tag ? tagAttributes(match[0]) : null
+    const alt = (tag ? attributes.get('alt') : match[1])?.trim()
+    // 括號寫法、參照寫法、只寫 ![名稱] 的簡短參照
+    const url = tag ? attributes.get('src') : match[2] ?? match[3] ?? refs.get(key(match[4] || match[1]))
+    if (/^(?:https?:)?\/\//iu.test(url || '')) found.set(`${alt}\n${url}`, alt || fileNameOf(url))
+  }
+  return [...found.values()]
+}
+
+function fileNameOf(url) {
+  const last = url.split(/[?#]/u)[0].split('/').filter(Boolean).pop() || url
+  try { return decodeURIComponent(last) } catch { return last }
 }
 
 /**

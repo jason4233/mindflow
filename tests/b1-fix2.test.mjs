@@ -162,7 +162,7 @@ test('H2 剪下時寫不進剪貼簿：告訴他沒貼就離開要怎麼拿回�
   const before = JSON.stringify(doc.root)
   selection.set(['a'])
   controller.cut()
-  assert.match(messages[0], /只能在這一頁貼上；沒貼就離開的話，按 Ctrl\+Z 拿回來/)
+  assert.match(messages[0], /只能在這一頁貼上；沒貼就離開的話，按「復原」拿回來/)
   fakeWindow.dispatchEvent(new Event('blur'))
   controller.manager.undo()
   assert.equal(JSON.stringify(doc.root), before)

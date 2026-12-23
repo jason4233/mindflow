@@ -136,8 +136,10 @@ export function initializeAttachments(ctx) {
   const fileInput = createImageInput(ctx)
 
   registerOverlay(overlayCtx => decorateNodeAttachments(overlayCtx, ctx, noteDrawer, noteHover, linkDialog))
+  // 換選取不會整張重畫，控制點自己跟著走
+  window.addEventListener('mindflow:selectionchange', () => syncImageControls(ctx))
 
-  // 右鍵「黏貼」讀到圖片／網址時走這裡
+  // 右鍵「貼上」讀到圖片／網址時走這裡
   registerAction('notify', message => ctx.notify(message))
   registerAction('attachImage', (blob, id = ctx.selection.primaryId) => {
     if (!id) { ctx.notify('請先選取節點'); return false }
@@ -262,6 +264,45 @@ export function setAllCollapsedCommand(doc, collapsed) {
   }
 }
 
+function syncImageControls(ctx) {
+  const selected = new Set(ctx.selection.getSelectedIds())
+  for (const wrapper of ctx.elements.nodesLayer.querySelectorAll('.node-image')) {
+    const id = wrapper.closest('.mind-node')?.dataset.nodeId
+    const controls = wrapper.querySelectorAll('.node-image__resize, .node-image__delete')
+    if (!selected.has(id)) controls.forEach(control => control.remove())
+    else if (!controls.length) {
+      const image = findNode(ctx.doc.root, id)?.image
+      if (image?.src) addImageControls(ctx, id, image, wrapper)
+    }
+  }
+}
+
+function addImageControls(ctx, id, image, wrapper) {
+  const label = isStickerImage(image) ? '刪除貼紙' : '刪除圖片'
+  for (const corner of ['nw', 'ne', 'sw', 'se']) {
+    const handle = document.createElement('span')
+    handle.className = `node-image__resize node-image__resize--${corner}`
+    handle.dataset.resizeCorner = corner
+    handle.title = '拖曳角落調整圖片大小'
+    handle.setAttribute('aria-hidden', 'true')
+    handle.addEventListener('pointerdown', event => beginImageResize(event, ctx, id, image, wrapper, corner))
+    wrapper.append(handle)
+  }
+  const remove = document.createElement('button')
+  remove.type = 'button'
+  remove.className = 'node-image__delete'
+  remove.textContent = '×'
+  remove.title = label
+  remove.setAttribute('aria-label', label)
+  remove.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation() })
+  remove.addEventListener('click', event => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, id, { image: null }, label))) ctx.notify(`${label}完成`)
+  })
+  wrapper.append(remove)
+}
+
 function decorateNodeAttachments({ doc, positions, nodesLayer, nodeLookup }, ctx, noteDrawer, noteHover, linkDialog) {
   // Overlay render 會替換圖標節點；先關閉共用預覽，避免浮卡錨定已離開 DOM 的舊按鈕。
   noteHover.hide()
@@ -286,30 +327,7 @@ function decorateNodeAttachments({ doc, positions, nodesLayer, nodeLookup }, ctx
       image.alt = node.image.alt || (stickerImage ? '節點貼紙' : '')
       image.draggable = false
       wrapper.append(image)
-      if (selected.has(id)) {
-        for (const corner of ['nw', 'ne', 'sw', 'se']) {
-          const handle = document.createElement('span')
-          handle.className = `node-image__resize node-image__resize--${corner}`
-          handle.dataset.resizeCorner = corner
-          handle.title = '拖曳角落調整圖片大小'
-          handle.setAttribute('aria-hidden', 'true')
-          handle.addEventListener('pointerdown', event => beginImageResize(event, ctx, id, node.image, wrapper, corner))
-          wrapper.append(handle)
-        }
-        const remove = document.createElement('button')
-        remove.type = 'button'
-        remove.className = 'node-image__delete'
-        remove.textContent = '×'
-        remove.title = stickerImage ? '刪除貼紙' : '刪除圖片'
-        remove.setAttribute('aria-label', remove.title)
-        remove.addEventListener('pointerdown', event => { event.preventDefault(); event.stopPropagation() })
-        remove.addEventListener('click', event => {
-          event.preventDefault()
-          event.stopPropagation()
-          if (ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, id, { image: null }, remove.title))) ctx.notify(`${remove.title}完成`)
-        })
-        wrapper.append(remove)
-      }
+      if (selected.has(id)) addImageControls(ctx, id, node.image, wrapper)
       element.insertBefore(wrapper, element.querySelector('.mind-node__text'))
     }
 
@@ -541,7 +559,8 @@ function createNoteDrawer(ctx) {
       textarea.value = node.notes || ''
       updateCount()
       drawer.hidden = false
-      textarea.focus()
+      textarea.focus({ preventScroll: true })
+      window.dispatchEvent(new CustomEvent('mindflow:panelopen', { detail: { id } }))
     },
     close
   }
@@ -608,7 +627,6 @@ function createInsertMenu(ctx) {
     ['insertLink', '↗', '連結', 'Ctrl+Alt+K'],
     ['insertNote', '📄', '備註', 'Ctrl+Alt+M'],
     ['formula', '∑', '公式', ''],
-    ['comment', '◌', '評論', ''],
     ['openStickerPanel', '✿', '貼紙', '']
   ]
   menu.innerHTML = items.map(([action, icon, label, key]) => `<button type="button" data-insert-action="${action}"><span>${icon}</span><strong>${label}</strong><kbd>${key}</kbd></button>`).join('')
@@ -618,7 +636,7 @@ function createInsertMenu(ctx) {
     if (!button) return
     const action = button.dataset.insertAction
     menu.hidden = true
-    if (action === 'formula' || action === 'comment') ctx.notify(`${action === 'formula' ? '公式' : '評論'}將在後續版本接入`)
+    if (action === 'formula') ctx.notify('公式將在後續版本接入')
     else runAction(action)
   })
   document.addEventListener('pointerdown', event => {
@@ -693,23 +711,37 @@ function beginImageResize(event, ctx, nodeId, original, wrapper, corner = 'se') 
     height = next.h
     wrapper.style.width = `${width}px`
     wrapper.style.height = `${height}px`
+    // 照放開後的樣子整張排一次：外框、鄰居、連線當場讓位
+    preview.update([nodeId], () => {
+      const node = findNode(ctx.doc.root, nodeId)
+      const kept = node?.image
+      if (!kept) return () => {}
+      node.image = { ...kept, w: width, h: height }
+      return () => { node.image = kept }
+    })
   }
+  const preview = ctx.previewSize()
   const detach = () => {
     disposeEscape()
     window.removeEventListener('pointermove', move)
     window.removeEventListener('pointerup', end)
     window.removeEventListener('pointercancel', end)
   }
+  // 排隊中的預覽畫格要一起丟掉，不然重畫完又被套回去
+  const revert = () => { preview.cancel(); ctx.renderAll() }
   const disposeEscape = cancelOnEscape(() => {
     detach()
     swallowNextClick({ released: false })
-    ctx.renderAll()
+    revert()
   })
   const end = endEvent => {
     if (endEvent.pointerId !== pointerId) return
     detach()
-    if (endEvent.type === 'pointercancel') { ctx.renderAll(); return }
-    ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, nodeId, { image: { ...original, w: Math.round(width), h: Math.round(height) } }, '調整節點圖片大小'))
+    // 拖到一半把這張圖復原掉或換掉了，放開不能寫回去
+    const image = findNode(ctx.doc.root, nodeId)?.image
+    if (endEvent.type === 'pointercancel' || image?.src !== original.src) { revert(); return }
+    preview.finish()
+    ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, nodeId, { image: { ...image, w: Math.round(width), h: Math.round(height) } }, '調整節點圖片大小'))
   }
   window.addEventListener('pointermove', move)
   window.addEventListener('pointerup', end)
@@ -726,12 +758,15 @@ function createNotifier() {
     toast.hidden = true
     document.body.append(toast)
   }
-  return message => {
+  const notify = message => {
     window.clearTimeout(timer)
     toast.textContent = String(message || '')
     toast.hidden = false
     timer = window.setTimeout(() => { toast.hidden = true }, 2200)
   }
+  // 事情做完了就收掉那一句；換成別的訊息了就不動它
+  notify.dismiss = message => { if (toast.textContent === message) toast.hidden = true }
+  return notify
 }
 
 function ensureFeatureStyles() {

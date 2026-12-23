@@ -243,6 +243,7 @@
   padding: 20px;
 }
 
+.history-preview [hidden] { display: none; }
 .history-preview img {
   width: 100%;
   height: auto;

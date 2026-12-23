@@ -262,3 +262,70 @@ body.is-presentation-mode .presentation-ink {
     transition-duration: 0ms;
   }
 }
+
+/* 標題頁與總覽頁 */
+.presentation-slide {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  overflow: auto;
+  padding: 32px 24px 96px;
+  box-sizing: border-box;
+  color: var(--presentation-ink);
+  background: #0b1220;
+  font-family: "Segoe UI", "Noto Sans TC", sans-serif;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+body[data-presentation-bg="light"] .presentation-slide { background: #fff; }
+
+/* 內容少的時候置中，多到放不下時從上面開始捲 */
+.presentation-slide > :first-child { margin-top: auto; }
+.presentation-slide > :last-child { margin-bottom: auto; }
+
+.presentation-slide__title {
+  max-width: 900px;
+  margin: 0;
+  font-size: clamp(32px, 7vw, 72px);
+  line-height: 1.25;
+  text-align: center;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.presentation-slide__date {
+  margin: 20px 0 0;
+  font-size: clamp(15px, 2.2vw, 22px);
+  opacity: .72;
+}
+
+.presentation-slide__grid {
+  display: grid;
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
+  gap: 14px;
+  width: min(960px, 100%);
+}
+
+.presentation-slide__cell {
+  min-height: 96px;
+  padding: 14px;
+  border: 1px solid rgb(127 140 160 / 45%);
+  border-radius: 12px;
+  color: inherit;
+  background: rgb(127 140 160 / 14%);
+  font: 600 clamp(16px, 2vw, 22px)/1.4 "Segoe UI", "Noto Sans TC", sans-serif;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.presentation-slide__cell:hover,
+.presentation-slide__cell:focus-visible { border-color: #f17e2e; outline: 2px solid #f17e2e; }
+
+@media (max-width: 767px) {
+  .presentation-slide__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .presentation-slide__cell { min-height: 72px; }
+}

@@ -4,7 +4,7 @@
 import { registerAction, runAction } from './actions.js'
 import { findNode, findNodeContext, structuredCloneSafe, walkNodes } from './model.js'
 import {
-  buildPresentationPages, clickZone, fitPage, hiddenCount, minReadablePx, progressMode, startPageIndex
+  buildPresentationPages, clickZone, fitPage, hiddenCount, minReadablePx, openingPages, progressMode, startPageIndex
 } from './presentation-steps.js'
 import { registerOverlay } from './render.js'
 import { getSummaryNodes } from './summary-geometry.js'
@@ -82,6 +82,7 @@ export class PresentationController {
     this.menu = this.overlay.querySelector('[data-presentation-menu]')
     this.note = this.overlay.querySelector('[data-presentation-note]')
     this.card = this.overlay.querySelector('[data-presentation-card]')
+    this.slide = this.overlay.querySelector('[data-presentation-slide]')
     this.handleKeydown = event => this.onKeydown(event)
     this.handleClick = event => this.onCanvasClick(event)
     this.handleContextMenu = event => this.onContextMenu(event)
@@ -114,6 +115,15 @@ export class PresentationController {
       this.show(Number(dot.dataset.presentationStep))
     })
     this.card.addEventListener('click', () => { this.card.hidden = true })
+    // 標題頁、總覽頁蓋在畫布上面：點左右半邊、右鍵照畫布的規則
+    this.slide.addEventListener('click', event => {
+      const cell = event.target.closest('[data-presentation-branch]')
+      if (!cell) return this.onCanvasClick(event)
+      event.stopPropagation()
+      this.hideMenu()
+      this.show(startPageIndex(this.steps, this.ctx.doc.root, cell.dataset.presentationBranch))
+    })
+    this.slide.addEventListener('contextmenu', this.handleContextMenu)
   }
 
   // 演示只能看：節點上的按壓、雙擊、貼上都不得往下傳給拖曳／編輯／觸控手勢。
@@ -189,6 +199,8 @@ export class PresentationController {
     this.hideMenu()
     this.card.hidden = true
     this.overlay.hidden = true
+    this.slide.hidden = true
+    this.slide.replaceChildren()
     const { canvas } = this.ctx.elements
     for (const element of canvas.querySelectorAll(MARKS.map(mark => `.${mark}`).join(','))) element.classList.remove(...MARKS)
     const { view, selected, overlay, canvasHidden } = this.restore
@@ -247,6 +259,11 @@ export class PresentationController {
     if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
       consume()
       this.previous()
+      return
+    }
+    // 總覽頁要能用 Tab 走到每一格
+    if (event.key === 'Tab' && this.steps[this.index]?.kind === 'overview') {
+      event.stopImmediatePropagation()
       return
     }
     // 其餘按鍵不得傳給編輯快捷鍵；瀏覽器自己的功能鍵照舊（不擋預設行為）
@@ -334,6 +351,11 @@ export class PresentationController {
       if (!this.active) return
       const current = this.steps[this.index]
       this.steps = this.buildPages()
+      if (current?.kind) {
+        this.renderProgress()
+        this.show(this.steps.findIndex(step => step.kind === current.kind))
+        return
+      }
       const holds = step => step.branchId === current?.branchId && step.ids.includes(current.ids.at(-1))
       const exact = this.steps.findIndex(step => holds(step) && step.part === current.part)
       const same = exact >= 0 ? exact : this.steps.findIndex(holds)
@@ -355,7 +377,9 @@ export class PresentationController {
       },
       order: nodes => orderOnScreen(nodes, positions)
     })
-    return pages.flatMap(page => this.slicePage(page, view, minPx))
+    const sliced = pages.flatMap(page => this.slicePage(page, view, minPx))
+    // 只演示某個分支時不放標題頁
+    return this.onlyId || !sliced.length ? sliced : [...openingPages(this.ctx.doc), ...sliced]
   }
 
   // 一個節點就比畫面高（字縮到看得清楚的最小值也放不下）：同一個節點分幾頁，由上往下看
@@ -465,6 +489,7 @@ export class PresentationController {
     const step = this.steps[this.index]
     this.card.hidden = true
     this.highlight(new Set(step.ids))
+    this.showSlide(step)
     this.updateProgress()
     const hidden = hiddenCount(this.ctx.doc.root, step.ids)
     this.note.hidden = hidden === 0
@@ -474,6 +499,34 @@ export class PresentationController {
       const { bounds } = this.pageBox(step.ids)
       if (bounds) this.ctx.viewport.setView(step.view || fitPage(bounds, this.viewSize()))
     })
+  }
+
+  // 標題頁、總覽頁：蓋在畫布上的一張紙；其他頁收起來
+  showSlide(step) {
+    const { canvas } = this.ctx.elements
+    this.slide.hidden = !step.kind
+    if (!step.kind) return this.slide.replaceChildren()
+    this.slide.style.background = this.background === 'doc' ? getComputedStyle(canvas).backgroundColor : ''
+    const make = (tag, className, text) => {
+      const element = document.createElement(tag)
+      element.className = className
+      element.textContent = text
+      return element
+    }
+    if (step.kind === 'title') {
+      this.slide.replaceChildren(make('h1', 'presentation-slide__title', step.title), make('p', 'presentation-slide__date', step.date))
+      return
+    }
+    const grid = make('div', 'presentation-slide__grid', '')
+    // 電腦上盡量排成接近正方形，手機的欄數由 CSS 決定
+    grid.style.setProperty('--columns', String(Math.min(4, Math.ceil(Math.sqrt(step.cells.length)))))
+    grid.append(...step.cells.map(cell => {
+      const button = make('button', 'presentation-slide__cell', cell.text)
+      button.type = 'button'
+      button.dataset.presentationBranch = cell.id
+      return button
+    }))
+    this.slide.replaceChildren(grid)
   }
 
   highlight(visible) {
@@ -717,6 +770,7 @@ function createPresentationOverlay() {
   overlay.className = 'presentation-ui'
   overlay.hidden = true
   overlay.innerHTML = `
+    <div class="presentation-slide" data-presentation-slide hidden></div>
     <div class="presentation-note" data-presentation-note hidden></div>
     <div class="presentation-card" data-presentation-card hidden></div>
     <nav class="presentation-progress" data-presentation-progress aria-label="演示進度"></nav>

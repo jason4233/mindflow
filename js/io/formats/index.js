@@ -43,11 +43,18 @@ export async function importForeignFile(extension, bytes, name) {
     node.image = await prepareImage(image)
     if (!node.image) result.dropped.push(`圖片：${label || `節點「${String(node.text).slice(0, 20)}」`}（圖檔讀不出來）`)
   }
+  // 中心主題本來就沒字（例如只有 Freeplane 內建代號的新檔）：用檔名，免得打開是一顆空白的
+  const center = result.trees[0]
+  const unnamed = Boolean(center) && !String(center.text ?? '').trim() && !center.image
+  if (unnamed) center.text = baseName
   const doc = buildDocument({ ...result, title: result.title || result.trees[0]?.text || baseName })
   // 對帳的字最後列
   const missing = await reconcile(extension, bytes, doc, { symbolOf, fieldUrls, anchored })
   if (missing.length) doc.dropped = [...(doc.dropped || []), ...missing]
-  if ((extension === '.mm' || extension === '.opml') && guessedBig5(bytes, { xml: true })) doc.notice = GUESS_NOTICE
+  const notices = []
+  if ((extension === '.mm' || extension === '.opml') && guessedBig5(bytes, { xml: true })) notices.push(GUESS_NOTICE)
+  if (unnamed) notices.push('這個檔的中心主題本來就沒有字，先用檔名當中心主題。')
+  if (notices.length) doc.notice = notices.join('\n')
   return doc
 }
 

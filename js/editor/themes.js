@@ -1,6 +1,8 @@
 /**
  * 資料驅動主題、樣式 metadata 與 mini-SVG；不依賴 DOM，可直接單元測試。
  */
+import { SPACING_MAX, SPACING_MIN } from './model.js'
+import { rememberPreference } from './preference.js'
 
 const FONT_STACK = 'Inter, "Segoe UI", "Noto Sans TC", sans-serif'
 const STYLE_SEPARATOR = '|'
@@ -178,8 +180,7 @@ export function saveCustomTheme(snapshot, name = '') {
   if (!definition) return null
   const current = getCustomThemeList()
   const next = [definition, ...current.filter(item => item.id !== definition.id)].slice(0, 24)
-  writeStorageJson(CUSTOM_THEMES_KEY, next)
-  return definition
+  return writeStorageJson(CUSTOM_THEMES_KEY, next) ? definition : null
 }
 
 export function deleteCustomTheme(themeId) {
@@ -196,8 +197,7 @@ export function setDefaultThemeId(themeId) {
   const id = String(themeId || '')
   const exists = themeIds.includes(id) || getCustomThemeList().some(item => item.id === id)
   if (!exists || !globalThis.localStorage) return false
-  globalThis.localStorage.setItem(DEFAULT_THEME_KEY, id)
-  return true
+  return rememberPreference(() => globalThis.localStorage.setItem(DEFAULT_THEME_KEY, id))
 }
 
 export function getDefaultThemeId() {
@@ -337,8 +337,8 @@ export function getScopedSpacing(node) {
   const spacingV = Number(parsed.metadata.spacingV)
   if (!Number.isFinite(spacingH) && !Number.isFinite(spacingV)) return null
   return {
-    spacingH: Number.isFinite(spacingH) ? clamp(spacingH, 10, 80) : DEFAULT_SPACING,
-    spacingV: Number.isFinite(spacingV) ? clamp(spacingV, 10, 80) : DEFAULT_SPACING
+    spacingH: Number.isFinite(spacingH) ? clamp(spacingH, SPACING_MIN, SPACING_MAX) : DEFAULT_SPACING,
+    spacingV: Number.isFinite(spacingV) ? clamp(spacingV, SPACING_MIN, SPACING_MAX) : DEFAULT_SPACING
   }
 }
 
@@ -347,7 +347,7 @@ export function withScopedSpacing(value, patch = {}) {
   const metadata = { ...parsed.metadata }
   for (const key of ['spacingH', 'spacingV']) {
     if (!Object.hasOwn(patch, key)) continue
-    metadata[key] = String(Math.round(clamp(patch[key], 10, 80)))
+    metadata[key] = String(Math.round(clamp(patch[key], SPACING_MIN, SPACING_MAX)))
   }
   return encodeStyleToken(parsed.lineStyle, metadata, parsed.lineStyle)
 }
@@ -496,8 +496,7 @@ function readStorageJson(key, fallback) {
 
 function writeStorageJson(key, value) {
   if (!globalThis.localStorage) return false
-  globalThis.localStorage.setItem(key, JSON.stringify(value))
-  return true
+  return rememberPreference(() => globalThis.localStorage.setItem(key, JSON.stringify(value)))
 }
 
 function clamp(value, min, max) {

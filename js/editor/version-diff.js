@@ -2,11 +2,12 @@
  * 舊版本和目前內容差在哪（用節點編號比）。純邏輯，不碰 DOM、不改傳進來的文件。
  * added＝這個版本有、現在沒有；removed＝現在有、這個版本沒有；changed＝兩邊都有但內容或上層不同。
  */
+import { isBalancedParent } from './commands.js'
 import { walkNodes } from './model.js'
 
 export function diffVersion(version, current) {
-  const then = indexNodes(version.root)
-  const now = indexNodes(current.root)
+  const then = indexNodes(version)
+  const now = indexNodes(current)
   const added = []
   const changed = []
   for (const [id, record] of then) {
@@ -18,12 +19,12 @@ export function diffVersion(version, current) {
   return { added, removed, changed, othersDiffer }
 }
 
-function indexNodes(root) {
+function indexNodes(doc) {
   const found = new Map()
-  walkNodes(root, (node, parent) => {
+  walkNodes(doc.root, (node, parent) => {
     const signature = stable([
-      // 左右側只有中心主題的下一層有意義
-      Boolean(node.collapsed), parent === root ? node.side ?? null : null,
+      // 左右側只有中心主題的下一層、和左右分的獨立圖／那一枝的下一層有意義
+      Boolean(node.collapsed), parent && (parent === doc.root || isBalancedParent(doc, parent)) ? node.side ?? null : null,
       parent?.id ?? null, node.text, node.richText || null, node.notes || null, node.link || null,
       node.icons ?? [], node.image ?? null, node.style ?? {}
     ])

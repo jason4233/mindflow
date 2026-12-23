@@ -3,16 +3,26 @@ name: Build and publish Android release
 # Version scheme (see docs/android-release-signing.md):
 #   versionCode = 10000 + github.run_number   (monotonic; the old hard-coded APKs were versionCode 1)
 #   versionName = 1.1.<run_number>            (pull requests: 1.1.<run_number>-pr<PR number>)
-# Signing: the four ANDROID_* repository secrets select the permanent release key. Without them the
-# APK is signed with a one-off key per run and cannot be installed over an earlier APK.
+# Signing (docs/android-release-signing.md):
+#   build          builds app-release-unsigned.apk and never references a signing secret.
+#   sign-release   only a push to main or a manual run on main. It runs in the "release" environment, whose
+#                  ANDROID_* secrets are limited to main by the environment's deployment branch rule, and only
+#                  downloads the unsigned APK: no checkout, no npm, no Gradle, no cache, no repository code.
+#                  It signs with zipalign/apksigner from the runner's preinstalled Android SDK.
+#                  If any of the four secrets is missing it fails: main never falls back to a throwaway key.
+#   sign-throwaway every other run (pull requests, other branches): a one-off key generated for the run. The APK
+#                  is only a workflow artifact of that run and is never published to a release.
+#   publish        main only, after sign-release: compares the certificate with the published APK, then updates the
+#                  rolling "latest" release. mobile/android/release-signing.json holds the one certificate that may
+#                  replace a different one, and the switch for the in-app update prompt.
+# Expressions compare strings case-insensitively (refs/heads/MAIN == refs/heads/main), so the exact-case
+# checks are repeated in shell steps before the release key or a release upload is touched.
 
 on:
+  # No v* tags: the release environment only accepts main, so a tag build could only get a throwaway key.
   push:
     branches:
       - main
-    # Path filters are not evaluated for tag pushes, so every v* tag builds.
-    tags:
-      - "v*"
     paths:
       - "mobile/**"
       - "index.html"
@@ -37,28 +47,24 @@ permissions:
   contents: read
 
 concurrency:
-  # Releases (main) queue in one group; each tag and each pull request get their own group.
-  group: ${{ github.event_name == 'pull_request' && format('mindflow-android-pr-{0}', github.event.pull_request.number) || (github.ref_type == 'tag' && format('mindflow-android-tag-{0}', github.ref_name)) || 'mindflow-android-release' }}
+  # Releases (main) queue in one group; every other ref and each pull request get their own group.
+  group: ${{ github.event_name == 'pull_request' && format('mindflow-android-pr-{0}', github.event.pull_request.number) || (github.ref == 'refs/heads/main' && 'mindflow-android-release' || format('mindflow-android-{0}', github.ref)) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   build:
-    name: Build and sign APK
+    name: Build unsigned APK
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
       contents: read
-    outputs:
-      version_code: ${{ steps.version.outputs.code }}
-      artifact: ${{ steps.package.outputs.artifact }}
-      signing_mode: ${{ steps.signing.outputs.mode }}
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           # Capacitor CLI 8 requires Node.js 22+.
           node-version: 22
@@ -66,21 +72,20 @@ jobs:
           cache-dependency-path: mobile/package-lock.json
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4.9.1
         with:
           distribution: temurin
           java-version: "21"
-          cache: gradle
 
       - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@9fc6c4e9069bf8d3d10b2204b1fb8f6ef7065407 # v3.2.2
         with:
           # 預設會裝已被 Google 下架的舊 "tools" 套件（2026-09-15 起 sdkmanager 回 Failed to find package 'tools'）；
           # 只要 platform-tools，其餘套件由下一步明確安裝
           packages: platform-tools
 
-      # Capacitor 8 compiles against API 36; AGP 8.13 builds with build-tools 35.0.0 by default and
-      # 36.0.0 provides the apksigner/zipalign/aapt2 used below.
+      # Capacitor 8 compiles against API 36; AGP 8.13 builds with build-tools 35.0.0 by default.
+      # The signing jobs use build-tools 36.0.0 from the runner image instead of this job's SDK.
       - name: Install Android SDK packages
         run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "build-tools;35.0.0"
 
@@ -88,8 +93,11 @@ jobs:
         working-directory: mobile
         run: npm ci
 
+      # The Android SDK is installed here, so the signature check tests must run for real (not be skipped).
       - name: Verify mobile contracts
         working-directory: mobile
+        env:
+          MINDFLOW_REQUIRE_APKSIGNER: "1"
         run: npm test
 
       - name: Sync current web assets into Android
@@ -113,106 +121,78 @@ jobs:
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "MindFlow Android versionCode=$code versionName=$name"
 
-      # Secrets are passed only through env and are never echoed; GitHub also masks them in logs.
-      - name: Prepare release signing key
-        id: signing
-        shell: bash
-        env:
-          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          missing=()
-          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
-            if [[ -z "${!name:-}" ]]; then
-              missing+=("$name")
-            fi
-          done
-          if (( ${#missing[@]} > 0 )); then
-            echo "mode=throwaway" >> "$GITHUB_OUTPUT"
-            echo "::warning title=Throwaway signing key::Missing repository secrets: ${missing[*]}. This APK is signed with a one-off key generated for this run, so Android will refuse to install it over a previously installed MindFlow APK (uninstalling first deletes the app's local data). Add the secrets described in docs/android-release-signing.md to get stable, updatable APKs."
-            exit 0
-          fi
-
-          umask 077
-          keystore="$RUNNER_TEMP/mindflow-release.keystore"
-          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$keystore" 2>/dev/null; then
-            echo "::error title=Invalid ANDROID_KEYSTORE_BASE64::The secret is not valid base64. Re-create it as described in docs/android-release-signing.md."
-            exit 1
-          fi
-          # Fail fast (instead of silently falling back to a throwaway key) when the secrets do not match.
-          if ! keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
-            echo "::error title=Release keystore check failed::The keystore cannot be opened with ANDROID_KEYSTORE_PASSWORD or does not contain the key named by ANDROID_KEY_ALIAS."
-            exit 1
-          fi
-          echo "keystore=$keystore" >> "$GITHUB_OUTPUT"
-          echo "mode=release" >> "$GITHUB_OUTPUT"
-
-      # With all four MINDFLOW_KEY* variables set, Gradle signs app-release.apk itself
-      # (mobile/android/app/build.gradle); otherwise it leaves app-release-unsigned.apk.
-      - name: Build release APK
+      # No signing secret is referenced anywhere in this job. Without the MINDFLOW_KEY* variables Gradle
+      # leaves app-release-unsigned.apk (mobile/android/app/build.gradle); a signing job below signs it.
+      - name: Build unsigned release APK
         working-directory: mobile/android
         env:
           MINDFLOW_VERSION_CODE: ${{ steps.version.outputs.code }}
           MINDFLOW_VERSION_NAME: ${{ steps.version.outputs.name }}
-          MINDFLOW_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore }}
-          MINDFLOW_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          MINDFLOW_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          MINDFLOW_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: bash ./gradlew --no-daemon assembleRelease
 
-      - name: Sign (fallback) and verify APK
+      - name: Upload unsigned APK for signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          # Not installable; only the signing jobs of this run download it.
+          name: mindflow-apk-unsigned
+          path: mobile/android/app/build/outputs/apk/release/app-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  sign-release:
+    name: Sign APK with the release key
+    needs: build
+    # Only a push to main or a manual run on main. The comparison ignores case, so the first step repeats it
+    # with exact case; the environment's deployment branch rule (main only) is the third check.
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The four ANDROID_* secrets exist only in this environment (docs/android-release-signing.md).
+    environment: release
+    permissions: {}
+
+    steps:
+      - name: Allow only an exact-case push or manual run on main
         shell: bash
-        env:
-          SIGNING_MODE: ${{ steps.signing.outputs.mode }}
-          VERSION_CODE: ${{ steps.version.outputs.code }}
-          VERSION_NAME: ${{ steps.version.outputs.name }}
         run: |
           set -euo pipefail
-          build_tools="$ANDROID_HOME/build-tools/36.0.0"
-          apksigner="$build_tools/apksigner"
-          zipalign="$build_tools/zipalign"
-          aapt2="$build_tools/aapt2"
-          outputs="mobile/android/app/build/outputs/apk/release"
-          signed_apk="$RUNNER_TEMP/MindFlow-signed.apk"
-          test -x "$apksigner"
-          test -x "$zipalign"
-          test -x "$aapt2"
-
-          if [[ "$SIGNING_MODE" == "release" ]]; then
-            test -f "$outputs/app-release.apk"
-            cp "$outputs/app-release.apk" "$signed_apk"
-          else
-            # Release variants are unsigned without the secrets; sign with a key generated for this run only.
-            unsigned_apk="$outputs/app-release-unsigned.apk"
-            aligned_apk="$RUNNER_TEMP/MindFlow-aligned.apk"
-            keystore="$RUNNER_TEMP/mindflow-ci-throwaway.keystore"
-            test -f "$unsigned_apk"
-            keytool -genkeypair -noprompt \
-              -keystore "$keystore" \
-              -storepass android \
-              -alias mindflow-ci \
-              -keypass android \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 10000 \
-              -dname "CN=MindFlow CI throwaway, OU=CI, O=MindFlow, L=Taipei, ST=Taiwan, C=TW"
-            "$zipalign" -f -p 4 "$unsigned_apk" "$aligned_apk"
-            "$apksigner" sign \
-              --ks "$keystore" \
-              --ks-pass pass:android \
-              --key-pass pass:android \
-              --out "$signed_apk" \
-              "$aligned_apk"
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]] || [[ "$GITHUB_EVENT_NAME" != "push" && "$GITHUB_EVENT_NAME" != "workflow_dispatch" ]]; then
+            echo "::error title=Release key refused::The release key is only used for a push to main or a manual run on main (exact case), not for $GITHUB_EVENT_NAME on $GITHUB_REF."
+            exit 1
           fi
 
-          "$apksigner" verify --verbose --print-certs "$signed_apk" | tee "$RUNNER_TEMP/apksigner.txt"
-          badging="$("$aapt2" dump badging "$signed_apk")"
+      - name: Download unsigned APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mindflow-apk-unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      # Same check in both signing jobs: the release key never signs an APK with an unexpected identity,
+      # version or permission set.
+      - name: Check the unsigned APK
+        id: apk
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -x "$aapt2"
+          code=$((10000 + RUN_NUMBER))
+          name="1.1.${RUN_NUMBER}"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            name="${name}-pr${PR_NUMBER}"
+          fi
+          unsigned="$RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          test -f "$unsigned"
+          badging="$("$aapt2" dump badging "$unsigned")"
           grep -E "^(package|minSdkVersion|targetSdkVersion|uses-permission):" <<< "$badging"
-          if ! grep -qF "package: name='com.mindflow.app' versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" <<< "$badging"; then
-            echo "::error::APK identity/version does not match com.mindflow.app $VERSION_CODE / $VERSION_NAME"
+          package_line="$(grep -m1 '^package: ' <<< "$badging" || true)"
+          expected_package="package: name='com.mindflow.app' versionCode='$code' versionName='$name'"
+          if [[ "$package_line" != "$expected_package" && "$package_line" != "$expected_package "* ]]; then
+            echo "::error title=Unexpected APK identity::expected com.mindflow.app $code / $name"
             exit 1
           fi
           # Exact merged-manifest permission set: INTERNET (ours), ACCESS_NETWORK_STATE (Google
@@ -227,7 +207,69 @@ jobs:
             echo "::error title=Unexpected APK permissions::expected [$(paste -sd ' ' - <<< "$expected_permissions")] but the APK requests [$(paste -sd ' ' - <<< "$actual_permissions")]"
             exit 1
           fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
 
+      # The only step that references the signing secrets. The passwords reach keytool and apksigner only
+      # through environment variables (-storepass:env, --ks-pass env:, --key-pass env:), never on a command
+      # line, and nothing prints them; GitHub also masks them in logs.
+      - name: Sign with the release key
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_CODE: ${{ steps.apk.outputs.code }}
+          VERSION_NAME: ${{ steps.apk.outputs.name }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              missing+=("$name")
+            fi
+          done
+          if (( ${#missing[@]} > 0 )); then
+            # Never fall back to a throwaway key on main: that APK could not be installed over the published one.
+            echo "::error title=手機版沒有發出去：簽章還沒設好::release 環境少了 ${missing[*]}。線上的手機版沒有動，電腦版照常發，不受影響。下一步：在晨睿的電腦重跑金鑰小工具（會補齊，不會重做金鑰），再到這一頁按 Re-run all jobs。"
+            exit 1
+          fi
+
+          zipalign="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$zipalign"
+          test -x "$apksigner"
+          unsigned="$RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          aligned="$RUNNER_TEMP/MindFlow-aligned.apk"
+          signed="$RUNNER_TEMP/MindFlow-signed.apk"
+
+          umask 077
+          keystore="$RUNNER_TEMP/mindflow-release.keystore"
+          trap 'rm -f "$keystore"' EXIT
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n\t ' | base64 --decode > "$keystore" 2>/dev/null; then
+            echo "::error title=Invalid ANDROID_KEYSTORE_BASE64::The secret is not valid base64. Re-create it as described in docs/android-release-signing.md."
+            exit 1
+          fi
+          # Fail (instead of silently falling back to a throwaway key) when the secrets do not match.
+          if ! keytool -list -keystore "$keystore" -storepass:env ANDROID_KEYSTORE_PASSWORD -alias "$ANDROID_KEY_ALIAS" > /dev/null 2>&1; then
+            echo "::error title=Release keystore check failed::The keystore cannot be opened with ANDROID_KEYSTORE_PASSWORD or does not contain the key named by ANDROID_KEY_ALIAS."
+            exit 1
+          fi
+          "$zipalign" -f -p 4 "$unsigned" "$aligned"
+          if ! "$apksigner" sign \
+            --ks "$keystore" \
+            --ks-key-alias "$ANDROID_KEY_ALIAS" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_KEY_PASSWORD \
+            --out "$signed" \
+            "$aligned"; then
+            echo "::error title=Release signing failed::apksigner could not sign with the release key. Check ANDROID_KEY_PASSWORD."
+            exit 1
+          fi
+          rm -f "$keystore"
+
+          "$apksigner" verify --verbose --print-certs "$signed" | tee "$RUNNER_TEMP/apksigner.txt"
           digest="$(grep -m1 'certificate SHA-256 digest' "$RUNNER_TEMP/apksigner.txt" | sed 's/.*digest: //')"
           {
             echo "### MindFlow Android APK"
@@ -236,98 +278,290 @@ jobs:
             echo "|---|---|"
             echo "| versionCode | \`$VERSION_CODE\` |"
             echo "| versionName | \`$VERSION_NAME\` |"
-            echo "| Signing | \`$SIGNING_MODE\` |"
+            echo "| Signing | \`release\` |"
             echo "| Certificate SHA-256 | \`$digest\` |"
           } >> "$GITHUB_STEP_SUMMARY"
+          mkdir -p "$RUNNER_TEMP/dist"
+          mv "$signed" "$RUNNER_TEMP/dist/MindFlow-${VERSION_CODE}.apk"
 
-      - name: Name the APK
-        id: package
+      - name: Upload release-signed APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: MindFlow-${{ steps.apk.outputs.code }}
+          path: ${{ runner.temp }}/dist/MindFlow-${{ steps.apk.outputs.code }}.apk
+          if-no-files-found: error
+          retention-days: 14
+          compression-level: 0
+
+      # Also when an earlier step failed or the run was cancelled. RUNNER_TEMP is emptied after every job
+      # anyway; this does not depend on that.
+      - name: Delete the release keystore
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/mindflow-release.keystore"
+
+  sign-throwaway:
+    name: Sign APK with a throwaway key
+    needs: build
+    # Never on main, not even when the release key is missing. The comparison ignores case, so MAIN is refused too.
+    if: ${{ !(github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions: {}
+
+    steps:
+      - name: Download unsigned APK
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: mindflow-apk-unsigned
+          path: ${{ runner.temp }}/unsigned
+
+      # Same check in both signing jobs: the release key never signs an APK with an unexpected identity,
+      # version or permission set.
+      - name: Check the unsigned APK
+        id: apk
         shell: bash
         env:
-          VERSION_CODE: ${{ steps.version.outputs.code }}
+          RUN_NUMBER: ${{ github.run_number }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
+          aapt2="$ANDROID_HOME/build-tools/36.0.0/aapt2"
+          test -x "$aapt2"
+          code=$((10000 + RUN_NUMBER))
+          name="1.1.${RUN_NUMBER}"
+          if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
+            name="${name}-pr${PR_NUMBER}"
+          fi
+          unsigned="$RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          test -f "$unsigned"
+          badging="$("$aapt2" dump badging "$unsigned")"
+          grep -E "^(package|minSdkVersion|targetSdkVersion|uses-permission):" <<< "$badging"
+          package_line="$(grep -m1 '^package: ' <<< "$badging" || true)"
+          expected_package="package: name='com.mindflow.app' versionCode='$code' versionName='$name'"
+          if [[ "$package_line" != "$expected_package" && "$package_line" != "$expected_package "* ]]; then
+            echo "::error title=Unexpected APK identity::expected com.mindflow.app $code / $name"
+            exit 1
+          fi
+          # Exact merged-manifest permission set: INTERNET (ours), ACCESS_NETWORK_STATE (Google
+          # datatransport, pulled in by the ML Kit code scanner) and androidx.core's app-private
+          # DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION. No CAMERA: scan() uses the Google code scanner.
+          expected_permissions="$(printf '%s\n' \
+            android.permission.ACCESS_NETWORK_STATE \
+            android.permission.INTERNET \
+            com.mindflow.app.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION)"
+          actual_permissions="$(sed -n "s/^uses-permission: name='\([^']*\)'.*/\1/p" <<< "$badging" | LC_ALL=C sort)"
+          if [[ "$actual_permissions" != "$expected_permissions" ]]; then
+            echo "::error title=Unexpected APK permissions::expected [$(paste -sd ' ' - <<< "$expected_permissions")] but the APK requests [$(paste -sd ' ' - <<< "$actual_permissions")]"
+            exit 1
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+
+      - name: Sign with a throwaway key
+        id: throwaway
+        shell: bash
+        env:
+          VERSION_CODE: ${{ steps.apk.outputs.code }}
+          VERSION_NAME: ${{ steps.apk.outputs.name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          echo "::warning title=Throwaway signing key::This APK is signed with a one-off key generated for this run, so Android will refuse to install it over a previously installed MindFlow APK (uninstalling first deletes the app's local data). Only a push to main or a manual run on main uses the release key, once the release environment has its secrets (docs/android-release-signing.md)."
+          zipalign="$ANDROID_HOME/build-tools/36.0.0/zipalign"
+          apksigner="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          test -x "$zipalign"
+          test -x "$apksigner"
+          unsigned="$RUNNER_TEMP/unsigned/app-release-unsigned.apk"
+          aligned="$RUNNER_TEMP/MindFlow-aligned.apk"
+          signed="$RUNNER_TEMP/MindFlow-signed.apk"
+          keystore="$RUNNER_TEMP/mindflow-ci-throwaway.keystore"
+          keytool -genkeypair -noprompt \
+            -keystore "$keystore" \
+            -storepass android \
+            -alias mindflow-ci \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=MindFlow CI throwaway, OU=CI, O=MindFlow, L=Taipei, ST=Taiwan, C=TW"
+          "$zipalign" -f -p 4 "$unsigned" "$aligned"
+          "$apksigner" sign \
+            --ks "$keystore" \
+            --ks-pass pass:android \
+            --key-pass pass:android \
+            --out "$signed" \
+            "$aligned"
+
+          "$apksigner" verify --verbose --print-certs "$signed" | tee "$RUNNER_TEMP/apksigner.txt"
+          digest="$(grep -m1 'certificate SHA-256 digest' "$RUNNER_TEMP/apksigner.txt" | sed 's/.*digest: //')"
+          {
+            echo "### MindFlow Android APK"
+            echo ""
+            echo "| | |"
+            echo "|---|---|"
+            echo "| versionCode | \`$VERSION_CODE\` |"
+            echo "| versionName | \`$VERSION_NAME\` |"
+            echo "| Signing | \`throwaway\` |"
+            echo "| Certificate SHA-256 | \`$digest\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
           if [[ "$GITHUB_EVENT_NAME" == "pull_request" ]]; then
             artifact="MindFlow-pr${PR_NUMBER}-${VERSION_CODE}"
           else
-            artifact="MindFlow-${VERSION_CODE}"
+            artifact="MindFlow-test-${VERSION_CODE}"
           fi
           mkdir -p "$RUNNER_TEMP/dist"
-          mv "$RUNNER_TEMP/MindFlow-signed.apk" "$RUNNER_TEMP/dist/${artifact}.apk"
+          mv "$signed" "$RUNNER_TEMP/dist/${artifact}.apk"
           echo "artifact=$artifact" >> "$GITHUB_OUTPUT"
 
       # Pull requests stop here: the owner downloads this artifact to sideload-test the change.
       - name: Upload APK workflow artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ steps.package.outputs.artifact }}
-          path: ${{ runner.temp }}/dist/${{ steps.package.outputs.artifact }}.apk
+          name: ${{ steps.throwaway.outputs.artifact }}
+          path: ${{ runner.temp }}/dist/${{ steps.throwaway.outputs.artifact }}.apk
           if-no-files-found: error
           retention-days: 14
           compression-level: 0
 
   publish:
-    name: Publish GitHub release assets
-    needs: build
-    # Never for pull requests: only pushes/manual runs on main (rolling "latest") or on v* tags.
-    if: (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-latest
+    name: Publish the signed APK
+    # Only after sign-release succeeded, which only happens on main. A throwaway APK never reaches this job.
+    needs: sign-release
+    if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
       contents: write
 
     steps:
+      - name: Compute the APK name
+        id: apk
+        shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          code=$((10000 + RUN_NUMBER))
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          echo "artifact=MindFlow-$code" >> "$GITHUB_OUTPUT"
+
       - name: Download APK artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ${{ needs.build.outputs.artifact }}
+          name: ${{ steps.apk.outputs.artifact }}
           path: ${{ runner.temp }}/apk
 
-      - name: Upload APK to the version release
-        if: startsWith(github.ref, 'refs/tags/v')
+      # Android only installs an update signed with the same certificate. Everything this step cannot read, cannot
+      # download or does not understand stops the release; the published files are not touched before this passes.
+      - name: Compare the certificate with the published APK
+        id: certificate
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_CODE: ${{ needs.build.outputs.version_code }}
+          VERSION_CODE: ${{ steps.apk.outputs.code }}
         run: |
           set -euo pipefail
+          # github.ref == 'refs/heads/main' ignores case; only the exact main branch may continue.
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error title=Not main::$GITHUB_REF is not refs/heads/main, so nothing was published."
+            exit 1
+          fi
           repo="$GITHUB_REPOSITORY"
-          tag="$GITHUB_REF_NAME"
-          apk="$RUNNER_TEMP/apk/MindFlow-${VERSION_CODE}.apk"
-          test -f "$apk"
+          stop() {
+            echo "::error title=手機版沒有發出去：$1::$2 線上的手機版沒有動，電腦版不受影響。"
+            exit 1
+          }
+          # Prints the one signing certificate of an APK; fails for a broken, unsigned or doubly signed file.
+          certificate() {
+            local report digests
+            report="$("$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$1" 2>/dev/null)" || return 1
+            digests="$(grep -v '^Source Stamp' <<< "$report" | sed -n 's/^.*certificate SHA-256 digest: \([0-9a-f]\{64\}\)$/\1/p' | sort -u)"
+            [[ "$digests" =~ ^[0-9a-f]{64}$ ]] || return 1
+            printf '%s' "$digests"
+          }
 
-          # Same pattern as release.yml; the desktop workflow may create this release concurrently.
-          if gh release view "$tag" --repo "$repo" > /dev/null 2>&1; then
-            gh release upload "$tag" "$apk" --clobber --repo "$repo"
-          elif gh release create "$tag" "$apk" \
-              --verify-tag \
-              --generate-notes \
-              --title "MindFlow $tag" \
-              --latest=false \
-              --repo "$repo"; then
-            echo "Created release $tag with MindFlow-${VERSION_CODE}.apk"
-          else
-            echo "Release $tag could not be created (probably created concurrently); uploading to it instead."
-            gh release view "$tag" --repo "$repo" > /dev/null
-            gh release upload "$tag" "$apk" --clobber --repo "$repo"
+          new="$(certificate "$RUNNER_TEMP/apk/MindFlow-${VERSION_CODE}.apk")" || stop "這次做好的安裝檔讀不出簽章" "下一步：把這一頁給 Claude 看。"
+
+          settings="$(gh api "repos/$repo/contents/mobile/android/release-signing.json?ref=$GITHUB_SHA" -H "Accept: application/vnd.github.raw")" || stop "讀不到簽章設定檔" "mobile/android/release-signing.json 讀不到。下一步：過幾分鐘再按 Re-run failed jobs；還是一樣就給 Claude 看。"
+          jq -e 'type == "object" and (.certificateSha256 | type == "string") and (.offerUpdateInApp | type == "boolean")' <<< "$settings" > /dev/null 2>&1 || stop "簽章設定檔寫錯了" "mobile/android/release-signing.json 要有 certificateSha256（文字）和 offerUpdateInApp（true 或 false）。"
+          allowed="$(jq -r '.certificateSha256' <<< "$settings")"
+          offer="$(jq -r '.offerUpdateInApp' <<< "$settings")"
+          if [[ -n "$allowed" && ! "$allowed" =~ ^[0-9a-f]{64}$ ]]; then
+            stop "簽章設定檔的指紋格式不對" "certificateSha256 要是 64 個小寫英數字，中間沒有冒號。"
+          fi
+          if [[ -n "$allowed" && "$allowed" != "$new" ]]; then
+            stop "簽章跟設定檔寫的不是同一把" "這次用的是 ${new}，設定檔只准 ${allowed}。下一步：先查 release 環境的金鑰是不是被換過，不要直接改設定檔。"
           fi
 
+          # A 404 means there is no release yet; any other failure is not an answer.
+          if ! release="$(gh api "repos/$repo/releases/tags/latest" 2> "$RUNNER_TEMP/release.err")"; then
+            if grep -q 'HTTP 404' "$RUNNER_TEMP/release.err"; then
+              release='{"assets":[]}'
+            else
+              stop "查不到線上現在是哪一版" "GitHub 沒有回答，不能確定簽章一不一樣。下一步：過幾分鐘再按 Re-run failed jobs。"
+            fi
+          fi
+          # Only finished uploads: one that broke off halfway stays listed under the same name, but nobody can download it.
+          published="$(jq -er '[.assets[] | select(.state == "uploaded") | select(.name | test("^MindFlow(-[0-9]+)?\\.apk$"))] | map("\(.size) \(.name)") | join("\n")' <<< "$release" 2>/dev/null)" || stop "看不懂線上的檔案清單" "下一步：把這一頁給 Claude 看。"
+
+          changed=no
+          if [[ -z "$published" ]]; then
+            [[ -n "$allowed" ]] || stop "線上沒有手機版可以比對" "第一次發，要先把這把金鑰的指紋寫進 mobile/android/release-signing.json 的 certificateSha256。這次用的是 ${new}。"
+            echo "線上還沒有手機版；這次的簽章跟設定檔寫的同一把，可以發。"
+          fi
+          mkdir -p "$RUNNER_TEMP/published"
+          while read -r size name; do
+            [[ -n "$name" ]] || continue
+            gh release download latest --repo "$repo" --pattern "$name" --dir "$RUNNER_TEMP/published" --clobber || stop "線上的 $name 抓不下來" "不能確定簽章一不一樣。下一步：過幾分鐘再按 Re-run failed jobs。"
+            file="$RUNNER_TEMP/published/$name"
+            [[ -f "$file" && "$(wc -c < "$file" | tr -d ' ')" == "$size" ]] || stop "線上的 $name 沒有抓完整" "大小跟 GitHub 寫的不一樣。下一步：過幾分鐘再按 Re-run failed jobs。"
+            old="$(certificate "$file")" || stop "線上的 $name 壞掉了" "讀不出簽章，沒辦法比對。下一步：給 Claude 看；確定壞掉就先把那個檔從 latest 拿掉，再按 Re-run failed jobs。"
+            if [[ "$old" == "$new" ]]; then
+              echo "${name}：簽章一樣，手機可以直接更新。"
+            elif [[ -n "$allowed" ]]; then
+              changed=yes
+              echo "::warning title=這一版換了簽章::線上的 $name 是 ${old}，這次是 ${new}。設定檔已經放行這一把。裝著舊版的手機不能直接更新，要照「手機換到固定簽章」的步驟做。"
+            else
+              stop "簽章跟線上的不一樣" "線上的 $name 是 ${old}，這次是 ${new}。發出去的話，手機會說不能安裝。下一步：如果不是故意換金鑰，先查 release 環境的金鑰；如果是，就把 $new 寫進 mobile/android/release-signing.json 的 certificateSha256。"
+            fi
+          done <<< "$published"
+          { echo "new=$new"; echo "changed=$changed"; } >> "$GITHUB_OUTPUT"
+          echo "offer=$offer" >> "$GITHUB_OUTPUT"
+
       - name: Upload APK to the rolling latest release
-        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION_CODE: ${{ needs.build.outputs.version_code }}
-          SIGNING_MODE: ${{ needs.build.outputs.signing_mode }}
+          VERSION_CODE: ${{ steps.apk.outputs.code }}
+          OFFER_UPDATE_IN_APP: ${{ steps.certificate.outputs.offer }}
+          CERTIFICATE: ${{ steps.certificate.outputs.new }}
+          CERTIFICATE_CHANGED: ${{ steps.certificate.outputs.changed }}
         run: |
           set -euo pipefail
+          # github.ref == 'refs/heads/main' ignores case; only the exact main branch updates latest.
+          if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+            echo "::error title=Not main::$GITHUB_REF is not refs/heads/main, so latest was left unchanged."
+            exit 1
+          fi
           repo="$GITHUB_REPOSITORY"
           main_sha="$(gh api "repos/$repo/commits/main" --jq ".sha")"
 
+          # The first line says whether the phone app went out; a green check alone does not.
+          summary() {
+            {
+              echo "### $1"
+              echo ""
+              echo "- 這次的簽章：\`$CERTIFICATE\`"
+              echo "- 跟線上的不一樣（要備份、移除、重裝）：$CERTIFICATE_CHANGED"
+              echo "- 讓手機 App 自己跳「有新版」：$OFFER_UPDATE_IN_APP"
+            } >> "$GITHUB_STEP_SUMMARY"
+          }
+
           # 舊 run 重跑時不能覆蓋 main 當前版本的 APK。
           if [[ "$main_sha" != "$GITHUB_SHA" ]]; then
-            echo "Skipping latest upload: main is at $main_sha but this run built $GITHUB_SHA."
+            echo "::warning title=這次沒有放上去::main 已經有更新的版本（${main_sha:0:7}），這次做的是舊的（${GITHUB_SHA:0:7}），所以線上的手機版沒有換。下一步：看有沒有比這次新的手機版執行，有的話等它放；沒有（新的版本沒動到手機）就按 Run workflow，選 main 再跑一次。"
+            summary "這次沒有放上去：main 已經有更新的版本。沒有比這次新的執行的話，按 Run workflow 選 main 再跑一次"
             exit 0
           fi
 
@@ -346,31 +580,24 @@ jobs:
               --repo "$repo" || gh release view latest --repo "$repo" > /dev/null
           fi
 
-          # MindFlow.apk is the stable download link; MindFlow-<versionCode>.apk is what the app's
-          # update check looks for in the latest release. A throwaway-signed APK cannot be installed
-          # over the previous one, so it must never trigger the in-app "install the update" prompt:
-          # only release-signed builds get a versioned asset.
-          if [[ "$SIGNING_MODE" == "release" ]]; then
-            gh release upload latest "$stable" "$versioned" --clobber --repo "$repo"
-
-            # Keep at most one versioned APK on latest (uploaded first, so there is never a gap).
-            gh release view latest --repo "$repo" --json assets --jq ".assets[].name" |
-              while IFS= read -r asset; do
-                if [[ "$asset" =~ ^MindFlow-[0-9]+\.apk$ && "$asset" != "$versioned_name" ]]; then
-                  echo "Removing outdated asset $asset"
-                  gh release delete-asset latest "$asset" --yes --repo "$repo"
-                fi
-              done
-          else
-            # Once latest carries a release-signed MindFlow-<n>.apk, a throwaway-signed build must not touch it:
-            # it would replace MindFlow.apk with an APK that cannot be installed over the release-signed app, and
-            # the cleanup would delete the last installable versioned APK. Read the asset list into a variable
-            # first: piping into grep -q under pipefail can fail with SIGPIPE and pick the wrong branch.
-            latest_assets="$(gh release view latest --repo "$repo" --json assets --jq ".assets[].name")"
-            if grep -Eq '^MindFlow-[0-9]+\.apk$' <<< "$latest_assets"; then
-              echo "::warning title=Latest release left unchanged::This APK uses a throwaway signing key but latest already holds a release-signed APK, so nothing was published. Check the ANDROID_* repository secrets (docs/android-release-signing.md)."
-              exit 0
-            fi
-            echo "::warning title=No in-app update prompt::This APK uses a throwaway signing key, so only MindFlow.apk is published and the app will not offer it as an update."
+          # MindFlow.apk is the stable download link. MindFlow-<versionCode>.apk is the only name the app's update
+          # check looks for (js/mobile-update.mjs), so uploading it makes every installed app offer the update.
+          # While phones still run an app signed with another key that offer cannot be installed, so it stays off
+          # until offerUpdateInApp in mobile/android/release-signing.json is set to true.
+          if [[ "$OFFER_UPDATE_IN_APP" != "true" ]]; then
             gh release upload latest "$stable" --clobber --repo "$repo"
+            summary "手機版已經放上去：$VERSION_CODE"
+            echo "::notice title=手機 App 不會自己跳有新版::只放了 MindFlow.apk。確認每支手機都換好之後，把 mobile/android/release-signing.json 的 offerUpdateInApp 改成 true，下一版開始才會自己跳。"
+            exit 0
           fi
+          gh release upload latest "$stable" "$versioned" --clobber --repo "$repo"
+          summary "手機版已經放上去：$VERSION_CODE"
+
+          # Keep at most one versioned APK on latest (uploaded first, so there is never a gap).
+          gh release view latest --repo "$repo" --json assets --jq ".assets[].name" |
+            while IFS= read -r asset; do
+              if [[ "$asset" =~ ^MindFlow-[0-9]+\.apk$ && "$asset" != "$versioned_name" ]]; then
+                echo "Removing outdated asset $asset"
+                gh release delete-asset latest "$asset" --yes --repo "$repo"
+              fi
+            done

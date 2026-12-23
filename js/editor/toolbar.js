@@ -49,7 +49,6 @@ export function initializeToolbar({ doc, manager, onTitleChange, actions, getPos
   bindAction('#relation-button', 'insertRelation')
   bindAction('#theme-button', 'openThemePanel')
   bindAction('#presentation-button', 'presentation')
-  bindAction('#ai-button', 'aiMenu')
   bindAction('#share-button', 'share')
   bindAction('#export-button', 'openExport')
   bindAction('#more-button', 'moreMenu')

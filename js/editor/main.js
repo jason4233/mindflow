@@ -1,11 +1,13 @@
 /**
  * 編輯器組裝入口：載入文件、串接 command、佈局、渲染與全部互動控制器。
  */
+import { blankDocument } from './new-map.mjs'
 import { DOC_KEY_PREFIX, createDocument, importDocumentCopy, loadDocument, preserveConflictCopy, recoverDocument, saveDocument } from '../store.js'
 import { strings } from '../strings.js'
 import { getMobileSyncApi, protectSyncAppliedReload } from '../settings.js'
 import { initializeMobileApp } from '../mobile-app.mjs'
 import { createMeasureFn, render } from './render.js'
+import * as renderer from './render.js'
 import { layout } from './layout.js'
 import { withImageSize } from './image-box.js'
 import { CommandManager, toggleCollapse, updateDocumentTitle, updateText } from './commands.js'
@@ -43,6 +45,7 @@ import { separateMaps, spreadFlagKey } from './spread-maps.js'
 import { initSplitscreen } from './splitscreen.js'
 import { initMobileChrome } from './mobilechrome.js'
 import { createKeyboardDropDetector } from './keyboard-rise.js'
+import { BIG_MAP, SETTLE_MS, growBox, initLiveSize } from './live-size.js'
 // === C1 MOBILE TOUCH INIT import ===
 import { initTouchGestures } from './touch.js'
 import { closeTopPanel } from './panels.js'
@@ -72,7 +75,7 @@ if (!doc && requestedId && localStorage.getItem(`${DOC_KEY_PREFIX}${requestedId}
   }
 }
 if (!doc) {
-  doc = createDocument()
+  doc = createDocument(blankDocument())
   history.replaceState(null, '', `editor.html?id=${encodeURIComponent(doc.id)}`)
 }
 // 多分頁 CAS：追蹤本分頁所知的最後寫入版本，寫入前比對，舊分頁不得蓋掉新內容
@@ -85,6 +88,10 @@ if (applyDefaultThemeToDocument(doc)) {
 document.title = `${doc.title} — ${strings.productName}`
 
 let positions = new Map()
+// 換版型跟著移畫面要記的：上一次畫的版型、各版型離開時看的地方、上一次移到哪
+let shownLayout = null
+const layoutViews = new Map()
+let placedView = null
 let saveTimer = null
 let toolbar = null
 let selection = null
@@ -126,7 +133,9 @@ const manager = new CommandManager({
     if (document.activeElement?.matches?.('.feature-inline-editor')) document.activeElement.blur()
   },
   onChange: event => {
-    renderAll()
+    // 換版型的復原、重做：選取留在原本那顆。改選中心主題的話畫面會跟著被帶走
+    if (['undo', 'redo'].includes(event?.type) && doc.layout !== shownLayout && selection?.primaryId) event.command.keepSelection = true
+    renderAll(event?.type)
     // 預覽（滑桿／色票拖曳中的暫時值）只重繪不入庫，等 commit 成正式 command 才存檔
     if (event?.type === 'preview') {
       previewUntil = Date.now() + 10000
@@ -150,18 +159,37 @@ selection = new SelectionManager({
   onBlankClick: () => finishEditingFromBlankClick()
 })
 
+// 打字中框怎麼長只是畫面：排錯了也不能擋住收字和存檔
+const lookOnly = draw => {
+  try { draw() } catch (error) { console.error('MindFlow：打字中的框沒有排好', error) }
+}
 const edit = new EditController({
   nodesLayer: elements.nodesLayer,
   onCommit: (id, text) => manager.execute(updateText(doc, id, text)),
   // 編輯中每次輸入都排一次快照存檔（有 max-wait，連續輸入不會被無限延後）
   onLiveChange: () => {
     scheduleLiveSave()
+    lookOnly(() => liveSize.update())
     edit.positionToolbar?.()
   },
   // 編輯結束（含 Esc 取消、沒改字的 Enter）後重新預備：這兩條路徑沒有 render，不會經過 selectionchange
-  onSessionEnd: () => syncArmedInput()
+  onSessionEnd: () => {
+    lookOnly(() => liveSize.finish())
+    syncArmedInput()
+  }
 })
 edit.bindEvents()
+edit.onBeforeCommit = () => lookOnly(() => liveSize.settle())
+edit.onShown = () => lookOnly(() => liveSize.begin())
+const liveSize = initLiveSize({
+  doc, edit, viewport, measureFn,
+  svgLayer: elements.svgLayer,
+  nodesLayer: elements.nodesLayer,
+  canvas: elements.canvas,
+  getPositions: () => positions,
+  setPositions: next => { positions = next },
+  revealMargin
+})
 
 // 預備輸入（armed）接線：節點被選取且沒有在編輯時，讓它的文字元素先取得焦點，
 // 中文輸入法才能從第一個鍵就組字。規則：
@@ -227,6 +255,8 @@ function keepEditingVisible() {
     const visible = window.visualViewport
     const bottom = Math.min(canvas.bottom, visible ? visible.offsetTop + visible.height : window.innerHeight, toolbarTop)
     viewport.reveal(positions.get(edit.session.id), { ...revealMargin(), bottom: canvas.bottom - bottom + 12 })
+    // 框比看得到的地方還高時，整顆帶進來不夠：等平移走完再對準正在打的那一行
+    window.setTimeout(() => liveSize.keepCaretVisible(), 400)
   })
 }
 window.visualViewport?.addEventListener('resize', keepEditingVisible)
@@ -243,6 +273,29 @@ window.addEventListener('mindflow:pasted', event => {
   const h = Math.max(...rects.map(rect => rect.y + rect.h)) - y
   viewport.reveal({ x, y, w, h }, revealMargin())
 })
+// 右側面板打開時，選取的節點會被蓋住才把畫布挪開；本來看得見就不動。面板還在滑進來，用版面位置算。
+function revealUnderPanel(id = edit.session?.id ?? selection.primaryId) {
+  const position = positions.get(id)
+  if (!position || elements.canvas.hidden || document.body.classList.contains('is-presentation-mode')) return
+  const canvas = elements.canvas.getBoundingClientRect()
+  const { panX, panY, zoom } = viewport.getState()
+  const node = { left: canvas.left + panX + position.x * zoom, top: canvas.top + panY + position.y * zoom }
+  node.right = node.left + position.w * zoom
+  node.bottom = node.top + position.h * zoom
+  for (const panel of document.querySelectorAll('#sidepanel:not(.is-collapsed), .feature-drawer:not([hidden]), .history-panel:not([hidden])')) {
+    const base = panel.offsetParent?.getBoundingClientRect() || { left: 0, top: 0 }
+    const left = base.left + panel.offsetLeft
+    const top = base.top + panel.offsetTop
+    // 貼著面板邊緣看起來也像被切掉，留一點空
+    if (node.right + 16 <= left || node.left >= left + panel.offsetWidth || node.bottom <= top || node.top >= top + panel.offsetHeight) continue
+    const margin = revealMargin()
+    // 右側的面板：往左讓；手機從下面拉起的那種由 revealMargin 算
+    if (left - canvas.left > 160) margin.right = Math.max(margin.right, canvas.right - left + 16)
+    viewport.reveal(position, margin)
+    return
+  }
+}
+window.addEventListener('mindflow:panelopen', event => revealUnderPanel(event.detail?.id))
 // 「適應」與開檔要避開的範圍。側欄用版面位置算：剛打開、還在滑進來也算得準。
 function fitInsets() {
   if (document.body.classList.contains('is-mobile-chrome')) return null
@@ -346,7 +399,13 @@ new DragDropController({
   doc,
   viewport,
   selection,
-  manager
+  manager,
+  previewSize,
+  findFlipped: keep => {
+    const flipped = []
+    layout(doc, measureFn, { keep, onFlip: id => flipped.push(id) })
+    return flipped
+  }
 })
 
 initializeContextMenu()
@@ -366,7 +425,8 @@ const featureContext = {
   revealSelected,
   flushLocal,
   settleInputs,
-  settlers
+  settlers,
+  previewSize
 }
 initializeDelta(featureContext)
 initializeGamma(featureContext)
@@ -400,14 +460,101 @@ showImportReport(doc.id)
 selection.set([doc.root.id])
 requestAnimationFrame(() => viewport.fit(positions))
 
-function renderAll() {
+/**
+ * 拖著改大小時的預覽：照放開後的樣子排版，只改畫面上的位置大小，不重建節點、不改文件。
+ * update(ids, apply)：apply 暫時套上新大小並回傳還原函式，只有 ids 這幾顆要重量。
+ * 大圖整張排一次要好幾格畫面：拖的時候只長自己那幾框，停手才讓別人讓位（跟打字一樣）。
+ * finish() 放開前補上最後一格；cancel() 放回原樣。
+ */
+function previewSize() {
+  const base = positions
+  const isBig = base.size > BIG_MAP
+  let shown = base
+  let pending = null
+  let frame = 0
+  let timer = 0
+  const stop = () => {
+    window.cancelAnimationFrame(frame)
+    window.clearTimeout(timer)
+    frame = 0
+  }
+  const draw = () => {
+    stop()
+    if (!pending) return
+    const { ids, apply } = pending
+    pending = null
+    const changed = new Set(ids)
+    const restore = apply()
+    try {
+      shown = layout(doc, (node, depth) => (!changed.has(node.id) && base.get(node.id)) || measureFn(node, depth))
+      renderer.reflow(doc, shown, elements)
+    } finally {
+      restore()
+    }
+  }
+  const growOwn = () => {
+    frame = 0
+    if (!pending) return
+    renderer.finishLayoutAnimation?.()
+    const restore = pending.apply()
+    try {
+      for (const id of pending.ids) {
+        const element = elements.nodesLayer.querySelector(`.mind-node[data-node-id="${CSS.escape(id)}"]`)
+        const node = findNode(doc.root, id)
+        if (element && node && shown.has(id)) growBox(element, shown.get(id), measureFn(node, Number(element.dataset.depth)))
+      }
+    } finally {
+      restore()
+    }
+  }
+  return {
+    update(ids, apply) {
+      pending = { ids, apply }
+      frame ||= window.requestAnimationFrame(isBig ? growOwn : draw)
+      if (!isBig) return
+      window.clearTimeout(timer)
+      timer = window.setTimeout(draw, SETTLE_MS)
+    },
+    finish: draw,
+    cancel() {
+      stop()
+      pending = null
+      // 拖到一半整張重畫過（例如按了復原）的話，base 已經過期，要放回現在的位置
+      renderer.reflow(doc, positions, elements)
+    }
+  }
+}
+
+// 換版型後把圖移進畫面。復原、重做而且中間沒自己移過畫面，就回到原本看的地方。
+const sameView = (a, b) => a && b && Math.abs(a.panX - b.panX) < 1 && Math.abs(a.panY - b.panY) < 1 && Math.abs(a.zoom - b.zoom) < 0.001
+function followLayout(change) {
+  const from = shownLayout
+  shownLayout = doc.layout
+  if (from === null || from === doc.layout || !elements.canvas.clientWidth) return
+  const current = viewport.getState()
+  const saved = layoutViews.get(doc.layout)
+  const untouched = sameView(current, placedView)
+  layoutViews.set(from, current)
+  if ((change === 'undo' || change === 'redo') && untouched && saved) viewport.setView(saved, { animate: true })
+  else {
+    const focus = positions.get(selection?.primaryId) ?? positions.get(doc.root.id)
+    viewport.showAll(positions, focus, revealMargin())
+  }
+  placedView = viewport.getState()
+}
+
+function renderAll(change) {
   // 重繪會整層替換節點 DOM；進行中的文字編輯先 commit，避免 session 抓著 detached 元素且輸入遺失
   if (edit?.session && !edit.session.finishing) edit.commit()
   positions = layout(doc, measureFn)
+  // 有些考題用假的 viewport 開編輯器：沒有可視範圍就整張照常動
+  const before = viewport.getVisibleWorldRect?.()
+  followLayout(change)
   render(doc, positions, {
     svgLayer: elements.svgLayer,
     nodesLayer: elements.nodesLayer,
-    onToggleCollapse: id => manager.execute(toggleCollapse(doc, id))
+    onToggleCollapse: id => manager.execute(toggleCollapse(doc, id)),
+    views: before && [before, viewport.getVisibleWorldRect()]
   })
   selection?.prune()
   toolbar?.update()
@@ -702,6 +849,8 @@ function bindZoomControls() {
 }
 
 window.addEventListener('beforeunload', () => saveNow(true))
+// 電腦版雙擊別的 .mindflow 檔：主程式換頁之前先來問這一張存好了沒（desktop/open-file.mjs）
+window.__mindflowFlushLocal = flushLocal
 // Android：返回鍵先結束文字編輯、再回首頁；App 進背景時立即存檔並推送同步（不等 45 秒）
 initializeMobileApp({
   page: 'editor',

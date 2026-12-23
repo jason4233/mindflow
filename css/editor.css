@@ -1000,7 +1000,7 @@ body:not(.is-mobile-chrome) .text-toolbar { flex-wrap: wrap; height: auto; }
 @media (max-width: 720px) {
   .toolbar-section--center { max-width: calc(100vw - 20px); overflow-x: auto; }
   /* 匯出與更多必須留著：整段隱藏右側 icon-button 會讓手機完全無法匯出。 */
-  .save-status, #ai-button, #share-button { display: none; }
+  .save-status, #share-button { display: none; }
   .document-title { width: 145px; }
   .sidepanel { top: 120px; right: 8px; bottom: 60px; width: min(326px, calc(100vw - 16px)); }
   .text-toolbar { max-width: calc(100vw - 16px); overflow-x: auto; }
@@ -1039,7 +1039,10 @@ body:not(.is-mobile-chrome) .text-toolbar { flex-wrap: wrap; height: auto; }
 }
 
 /* 選取節點的浮動列與色票 */
-.node-toolbar--colors { z-index: 51; flex-direction: column; align-items: stretch; gap: 6px; width: 262px; padding: 10px; }
+/* 節點小工具列永遠在右側面板（22）下面 */
+.node-toolbar { z-index: 20; }
+.node-toolbar.is-offscreen { visibility: hidden; }
+.node-toolbar--colors { z-index: 21; flex-direction: column; align-items: stretch; gap: 6px; width: 262px; padding: 10px; }
 .node-toolbar__color-mark { border-bottom: 3px solid var(--editor-orange); }
 .node-toolbar__swatches { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; }
 .node-toolbar__swatches .color-swatch { width: 100%; height: 21px; border: 1px solid rgb(0 0 0 / 12%); border-radius: 4px; background: var(--swatch); }

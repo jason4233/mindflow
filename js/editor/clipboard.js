@@ -7,7 +7,7 @@ import { isLayoutName, normalizeLayoutName } from './layout.js'
 import { getSummaryNodes, renderedPositions } from './summary-geometry.js'
 
 export const CLIPBOARD_MIME = 'application/x-mindflow+json'
-// 右鍵「黏貼」走 navigator.clipboard.read()，只看得到瀏覽器的 web 自訂格式與 HTML
+// 右鍵「貼上」走 navigator.clipboard.read()，只看得到瀏覽器的 web 自訂格式與 HTML
 export const CLIPBOARD_WEB_MIME = `web ${CLIPBOARD_MIME}`
 
 // 進文件前的上限：貼太多會撐爆儲存空間

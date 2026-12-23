@@ -3,7 +3,7 @@
  */
 import { findNode, findNodeContext, getFloatingMeta, isDescendant, structuredCloneSafe } from './model.js'
 import { getNodeWidth, withNodeWidth } from './themes.js'
-import { hasIndexSummaries, moveNode, trackSummaries } from './commands.js'
+import { hasIndexSummaries, isBalancedParent, moveNode, trackSummaries } from './commands.js'
 import { isHorizontalSiblingLayout, shownSide, summarySideGroups } from './summary-geometry.js'
 import { cancelOnEscape, swallowNextClick } from './dragcancel.js'
 import { createEdgeScroll } from './edge-scroll.js'
@@ -12,7 +12,10 @@ const MIN_NODE_WIDTH = 60
 const MAX_NODE_WIDTH = 500
 
 export class DragDropController {
-  constructor({ canvas, nodesLayer, indicator, doc, viewport, selection, manager }) {
+  constructor({ canvas, nodesLayer, indicator, doc, viewport, selection, manager, previewSize, findFlipped }) {
+    this.previewSize = previewSize
+    // Map（節點編號 → 要留在哪一側）→ 照現在的文件排，不記下來就會換邊的編號
+    this.findFlipped = findFlipped
     this.canvas = canvas
     this.nodesLayer = nodesLayer
     this.indicator = indicator
@@ -23,7 +26,7 @@ export class DragDropController {
     this.pending = null
     this.drag = null
     this.decorateQueued = false
-    this.edgeScroll = createEdgeScroll({ canvas, viewport })
+    this.edgeScroll = createEdgeScroll({ canvas, viewport, getPositions: () => selection.getPositions() })
     this.bindEvents()
     this.bindOwnedDecorations()
   }
@@ -85,7 +88,10 @@ export class DragDropController {
   applyDrop(movedId, movingIds, drop) {
     const parent = findNode(this.doc.root, drop.parentId)
     if (!parent) return
-    movingIds = withSummaryGroup(this.doc, movingIds.length ? movingIds : [movedId], drop)
+    // 拖到一半按了復原：已經不在的節點不搬
+    movingIds = (movingIds.length ? movingIds : [movedId]).filter(id => findNode(this.doc.root, id))
+    if (!movingIds.length) return
+    movingIds = withSummaryGroup(this.doc, movingIds, drop)
     // 拖完選取跟拖之前一樣（含上級和下級一起選的情況）。
     const selected = this.selection.ids.has(movedId) ? this.selection.getSelectedIds() : [movedId]
     let command
@@ -99,6 +105,7 @@ export class DragDropController {
       const anchorId = parent.children.slice(drop.rawIndex).find(child => !movingIds.includes(child.id))?.id || null
       command = createMoveNodesCommand(this.doc, movingIds, drop.parentId, anchorId, drop.side)
     }
+    if (drop.side) command = keepSides(this.doc, parent, movingIds, command, this.findFlipped)
     if (!this.manager.execute(expandTargetCommand(this.doc, drop.parentId, command))) return
     this.selection.set(selected, movedId)
     this.revealMoved(movingIds, movedId)
@@ -191,34 +198,21 @@ export class DragDropController {
       if (moveEvent.pointerId !== pointerId) return
       const delta = (moveEvent.clientX - startX) / Math.max(0.2, this.viewport.zoom)
       width = clampNodeWidth(startWidth + (side === 'left' ? -delta : delta))
-      for (const selectedId of ids) {
-        const selectedElement = this.nodesLayer.querySelector(`[data-node-id="${cssEscape(selectedId)}"]`)
-        if (!selectedElement) continue
-        selectedElement.style.width = `${width}px`
-        // 往左長的分支右邊不動：預覽時左緣跟著走，放開後不會跳
-        const box = positions.get(selectedId)
-        if (box?.side === 'left') selectedElement.style.left = `${box.x + box.w - width}px`
-      }
+      // 照放開後的樣子整張排一次：外框、鄰居、連線當場讓位
+      preview.update(ids, () => previewNodeWidth(this.doc, ids, width))
     }
+    const preview = this.previewSize()
     const detach = () => {
       disposeEscape()
       window.removeEventListener('pointermove', move)
       window.removeEventListener('pointerup', end)
       window.removeEventListener('pointercancel', cancel)
     }
-    const restore = () => {
-      for (const selectedId of ids) {
-        const selectedElement = this.nodesLayer.querySelector(`[data-node-id="${cssEscape(selectedId)}"]`)
-        const selectedPosition = positions.get(selectedId)
-        if (selectedElement && selectedPosition) {
-          selectedElement.style.width = `${selectedPosition.w}px`
-          selectedElement.style.left = `${selectedPosition.x}px`
-        }
-      }
-    }
+    const restore = () => preview.cancel()
     const end = endEvent => {
       if (endEvent.pointerId !== pointerId) return
       detach()
+      preview.finish()
       if (this.manager) this.manager.execute(createNodeWidthCommand(this.doc, ids, width))
       swallowNextClick()
     }
@@ -288,7 +282,7 @@ export class DragDropController {
     document.body.append(ghost)
     const sources = ids.map(id => this.nodesLayer.querySelector(`[data-node-id="${cssEscape(id)}"]`)).filter(Boolean)
     for (const source of sources) source.classList.add('is-drag-source')
-    this.drag = { ghost, ids, sources, drop: null, highlighted: null }
+    this.drag = { ghost, ids, sources, drop: null, highlighted: null, touch: event.pointerType === 'touch' }
   }
 
   // 要一起搬的節點：拖的是選取中的節點就整批；上級被選到，下級跟著它走。獨立心智圖不併進整批。
@@ -300,12 +294,15 @@ export class DragDropController {
   }
 
   resolveDrop(clientX, clientY) {
-    const hit = document.elementFromPoint(clientX, clientY)?.closest('.mind-node')
+    const under = document.elementFromPoint(clientX, clientY)
+    const hit = under?.closest('.mind-node')
     const sourceContext = findNodeContext(this.doc.root, this.pending.id)
     if (!sourceContext?.parent) return null
 
     const moving = this.drag.ids
     if (!hit || hit.dataset.nodeId === this.pending.id) {
+      const gap = !hit && this.canvas.contains(under) ? this.resolveGapDrop(clientX, clientY) : null
+      if (gap) return gap
       return this.resolveEmptySideDrop(clientX, clientY, sourceContext)
     }
 
@@ -329,9 +326,8 @@ export class DragDropController {
     const ratio = across ? (clientX - rect.left) / Math.max(1, rect.width) : (clientY - rect.top) / Math.max(1, rect.height)
     if (targetContext.parent && !getFloatingMeta(targetContext.node) && (ratio < 0.24 || ratio > 0.76)) {
       const past = ratio > 0.76
-      // 魚骨圖的畫面順序和資料順序相反
-      const at = node => positions.get(node?.id)?.x
-      const reversed = across && at(targetContext.parent.children[0]) > at(targetContext.parent.children.at(-1))
+      // 魚骨圖的畫面順序和資料順序相反（只看版型：拿頭尾位置比的話，旁邊的獨立圖、只有一個兄弟都會判錯）
+      const reversed = positions.get(targetId)?.connector === 'fishbone'
       const rawIndex = targetContext.index + (past !== reversed ? 1 : 0)
       if (across) this.showColumnIndicator(past ? rect.right + 6 : rect.left - 6, rect.top - 6, rect.bottom + 6)
       else this.showIndicator(past ? rect.bottom : rect.top, rect.left - 10, rect.right + 10)
@@ -339,7 +335,7 @@ export class DragDropController {
       return {
         parentId: targetContext.parent.id,
         rawIndex,
-        side: targetContext.parent === this.doc.root ? shownSide(this.doc, targetContext.node) : null
+        side: isBalancedParent(this.doc, targetContext.parent) ? shownSide(this.doc, targetContext.node) : null
       }
     }
 
@@ -350,6 +346,84 @@ export class DragDropController {
       rawIndex: targetContext.node.children.length,
       side: null
     }
+  }
+
+  // 兩個同級中間的空隙、最前面那個之前、最後面那個之後
+  resolveGapDrop(clientX, clientY) {
+    const positions = this.selection.getPositions()
+    const canvas = this.canvas.getBoundingClientRect()
+    const { panX, panY, zoom } = this.viewport.getState()
+    const touch = this.drag.touch
+    const pad = (touch ? 28 : 18) * Math.max(1, zoom)
+    const reach = (touch ? 52 : 40) * Math.max(1, zoom)
+    const moving = new Set(this.drag.ids)
+    let best = null
+
+    const consider = (parent, group, connector) => {
+      const across = isHorizontalSiblingLayout(connector)
+      const list = group.map(({ node, index }) => {
+        const box = positions.get(node.id)
+        const left = canvas.left + panX + box.x * zoom
+        const top = canvas.top + panY + box.y * zoom
+        const right = left + box.w * zoom
+        const bottom = top + box.h * zoom
+        return { node, index, left, right, top, bottom, from: across ? left : top, to: across ? right : bottom,
+          low: across ? top : left, high: across ? bottom : right }
+      }).sort((a, b) => a.from - b.from)
+      const along = across ? clientX : clientY
+      const cross = across ? clientY : clientX
+      // 魚骨圖的畫面順序和資料順序相反
+      const reversed = connector === 'fishbone'
+      for (let i = 0; i <= list.length; i++) {
+        const before = list[i - 1]
+        const after = list[i]
+        const from = before ? before.to : after.from - reach
+        const to = after ? after.from : before.to + reach
+        if (along < from || along > to) continue
+        const near = [before, after].filter(Boolean)
+        const low = Math.min(...near.map(item => item.low))
+        const high = Math.max(...near.map(item => item.high))
+        if (cross < low - pad || cross > high + pad) continue
+        const score = Math.abs(cross - (low + high) / 2) + (to - from) / 4
+        if (best && best.score <= score) continue
+        const rawIndex = before && after ? Math.max(before.index, after.index)
+          : after ? after.index + (reversed ? 1 : 0) : before.index + (reversed ? 0 : 1)
+        const at = before && after ? (from + to) / 2 : before ? before.to + 6 : after.from - 6
+        best = { score, parent, rawIndex, across, at, near, anchor: (after || before).node }
+      }
+    }
+
+    const walk = parent => {
+      if (parent.collapsed || moving.has(parent.id)) return
+      const groups = new Map()
+      parent.children.forEach((node, index) => {
+        const box = positions.get(node.id)
+        if (!box || getFloatingMeta(node)) return
+        // 平衡心智圖左右兩邊各自排
+        const key = box.connector === 'mindmap-both' ? box.side : ''
+        if (!groups.has(key)) groups.set(key, { connector: box.connector, list: [] })
+        groups.get(key).list.push({ node, index })
+      })
+      for (const { connector, list } of groups.values()) consider(parent, list, connector)
+      parent.children.forEach(walk)
+    }
+    walk(this.doc.root)
+    if (!best) return null
+
+    const { parent, rawIndex, across, at, near, anchor } = best
+    const side = isBalancedParent(this.doc, parent) ? shownSide(this.doc, anchor) : null
+    // 插回原本的位置等於沒搬，不畫線
+    if (moving.size === 1) {
+      const source = findNodeContext(this.doc.root, this.pending.id)
+      if (source.parent === parent && (rawIndex === source.index || rawIndex === source.index + 1) &&
+        (!side || side === shownSide(this.doc, source.node))) return null
+    }
+    const low = Math.min(...near.map(item => item.low))
+    const high = Math.max(...near.map(item => item.high))
+    if (across) this.showColumnIndicator(at, low - 6, high + 6)
+    else this.showIndicator(at, low - 10, high + 10)
+    this.showSlot(parent.id, across ? at : (low + high) / 2, across ? (low + high) / 2 : at, across)
+    return { parentId: parent.id, rawIndex, side }
   }
 
   resolveEmptySideDrop(clientX, clientY, sourceContext) {
@@ -467,6 +541,29 @@ export function topSelectedIds(root, selectedIds) {
   return result
 }
 
+// 平衡心智圖裡沒指定左右的節點是照高度自動分的，搬一個進來別人就可能換邊，線畫的位置就不準了：
+// 搬完真的會換邊的那幾個，記下原本的邊，跟搬移算同一次復原。沒換邊的一個字都不寫（寫了會跟別台的搬移撞在一起）。
+function keepSides(doc, parent, movingIds, move, findFlipped) {
+  let kept = []
+  return {
+    description: move.description,
+    affectedIds: move.affectedIds,
+    do: () => {
+      kept = parent.children
+        .filter(node => !movingIds.includes(node.id) && !getFloatingMeta(node))
+        .map(node => ({ node, before: node.side, shown: shownSide(doc, node) }))
+      if (move.do() === false) return false
+      const flipped = new Set(findFlipped(new Map(kept.filter(({ shown }) => shown === 'left' || shown === 'right').map(({ node, shown }) => [node.id, shown]))))
+      for (const { node, shown } of kept) if (flipped.has(node.id)) node.side = shown
+      return true
+    },
+    undo: () => {
+      for (const { node, before } of kept) node.side = before
+      move.undo()
+    }
+  }
+}
+
 // 目標收合著就先展開，跟搬移算同一次復原；不然搬進去的節點會看不到。
 export function expandTargetCommand(doc, parentId, move) {
   let expanded = false
@@ -489,9 +586,10 @@ export function expandTargetCommand(doc, parentId, move) {
 
 // 平衡心智圖的概要兩端永遠同側：把其中一個拖到中心主題另一側，整組照原本順序一起過去。
 export function withSummaryGroup(doc, ids, { parentId, side }) {
-  if (parentId !== doc.root.id || !side) return ids
-  const groups = summarySideGroups(doc.root, doc.summaries)
-  const crossing = doc.root.children.filter(node => ids.includes(node.id) && groups.has(node.id) && ![null, side].includes(shownSide(doc, node)))
+  const parent = findNode(doc.root, parentId)
+  if (!side || !parent || !isBalancedParent(doc, parent)) return ids
+  const groups = summarySideGroups(parent, doc.summaries)
+  const crossing = parent.children.filter(node => ids.includes(node.id) && groups.has(node.id) && ![null, side].includes(shownSide(doc, node)))
   if (!crossing.length) return ids
   return topSelectedIds(doc.root, new Set([...ids, ...crossing.flatMap(node => [...groups.get(node.id).ids])]))
 }
@@ -532,7 +630,7 @@ function adjustIndexAfterRemoval(rawIndex, sourceContext, targetParent) {
 function rootInsertionIndex(doc, side, clientY, nodesLayer) {
   const sideChildren = doc.root.children
     .map((node, index) => ({ node, index }))
-    .filter(item => shownSide(doc, item.node) === side)
+    .filter(item => !getFloatingMeta(item.node) && shownSide(doc, item.node) === side)
   for (const item of sideChildren) {
     const element = nodesLayer.querySelector(`[data-node-id="${CSS.escape(item.node.id)}"]`)
     if (element && clientY < element.getBoundingClientRect().top + element.getBoundingClientRect().height / 2) return item.index
@@ -543,6 +641,13 @@ function rootInsertionIndex(doc, side, clientY, nodesLayer) {
 export function clampNodeWidth(value) {
   const width = Number(value)
   return Math.round(Number.isFinite(width) ? Math.max(MIN_NODE_WIDTH, Math.min(MAX_NODE_WIDTH, width)) : MIN_NODE_WIDTH)
+}
+
+// 暫時套上新寬度給排版算，回傳還原函式（不進復原紀錄、不存檔）
+function previewNodeWidth(doc, ids, width) {
+  const changed = ids.map(id => findNode(doc.root, id)).filter(Boolean).map(node => [node, node.style])
+  for (const [node, style] of changed) node.style = { ...style, lineStyle: withNodeWidth(style.lineStyle || '', width) }
+  return () => { for (const [node, style] of changed) node.style = style }
 }
 
 export function createNodeWidthCommand(doc, ids, width) {

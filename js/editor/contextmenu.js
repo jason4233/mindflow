@@ -2,12 +2,14 @@
  * 節點／畫布兩式右鍵選單；只負責選單與 action 分派，不直接修改文件。
  */
 import { runAction } from './actions.js'
+import { RELATION_CAPS } from './relation-geometry.js'
 import { consumeContextMenuSuppression } from './selection.js'
+import { isTextPress } from './text-press.js'
 
 const NODE_MENU = [
-  { label: '添加上級節點', action: 'insertParent', shortcut: 'Shift+Tab' },
-  { label: '添加同級節點', action: 'insertAfter', shortcut: 'Enter' },
-  { label: '添加下級節點', action: 'insertChild', shortcut: 'Tab' },
+  { label: '新增上級節點', action: 'insertParent', shortcut: 'Shift+Tab' },
+  { label: '新增同級節點', action: 'insertAfter', shortcut: 'Enter' },
+  { label: '新增下級節點', action: 'insertChild', shortcut: 'Tab' },
   { label: '從這裡開始演示', action: 'presentFromContext', passEvent: true },
   { label: '多選', action: 'multiSelect', mobileOnly: true },
   { label: '概要', action: 'insertSummary', mobileOnly: true },
@@ -30,12 +32,22 @@ const NODE_MENU = [
   { label: '分解（保留子節點）', action: 'dissolve', shortcut: 'Ctrl+Delete' },
   { label: '剪下', action: 'cut', shortcut: 'Ctrl+X' },
   { label: '複製', action: 'copy', shortcut: 'Ctrl+C' },
-  { label: '黏貼', action: 'paste', shortcut: 'Ctrl+V' },
+  { label: '貼上', action: 'paste', shortcut: 'Ctrl+V' },
   { label: '僅貼上文字', action: 'pasteTextOnly' },
   { label: '樣式套用到同級', action: 'applyStyleToSiblings', sibling: true },
   { label: '移除連結', action: 'removeLink' },
   { label: '刪除', action: 'remove', shortcut: 'Delete', danger: true }
 ]
+
+// 目前用的那一個前面打勾
+function relationMenu(caps = {}) {
+  const choices = side => RELATION_CAPS.map(([type, label]) => ({ label: `${caps[side] === type ? '✓ ' : ''}${label}`, action: `relationCap:${side}:${type}` }))
+  return [
+    { label: '起點樣式', children: choices('start') },
+    { label: '終點樣式', children: choices('end') },
+    ...RELATION_MENU
+  ]
+}
 
 const RELATION_MENU = [
   { label: '編輯說明文字', action: 'relationEditLabel' },
@@ -189,7 +201,7 @@ export function initializeContextMenu() {
     // 右鍵框選剛結束：吃掉這個 contextmenu，也擋掉瀏覽器原生選單（放開點可能在畫布外，例如側欄）
     if (consumeContextMenuSuppression()) { event.preventDefault(); return }
     const canvas = event.target.closest('#canvas')
-    if (!canvas) return
+    if (!canvas || isTextPress(event)) return
     event.preventDefault()
     const node = event.target.closest('.mind-node')
     contextNodeId = node?.dataset.nodeId || null
@@ -200,7 +212,7 @@ export function initializeContextMenu() {
     }
     const relationId = event.target.closest('[data-relation-id]')?.dataset.relationId
     contextRelationId = relationId || null
-    open(relationId ? RELATION_MENU : CANVAS_MENU, event)
+    open(relationId ? relationMenu(runAction('getRelationCaps', relationId)) : CANVAS_MENU, event)
   }
 
   menu.addEventListener('click', event => {
@@ -216,7 +228,8 @@ export function initializeContextMenu() {
       if (contextNodeId) window.dispatchEvent(new CustomEvent('mindflow:contexttarget', { detail: { nodeId: contextNodeId } }))
       return
     }
-    if (action.startsWith('relation')) runAction(action, contextRelationId)
+    if (action.startsWith('relationCap:')) runAction('relationCap', contextRelationId, ...action.split(':').slice(1))
+    else if (action.startsWith('relation')) runAction(action, contextRelationId)
     else runAction(action, button.dataset.passEvent === 'true' ? contextEvent : undefined)
   })
   document.addEventListener('contextmenu', handleContextMenu)

@@ -29,6 +29,7 @@
     },
     "files": [
       "main.mjs",
+      "open-file.mjs",
       "app-menu.mjs",
       "app-paths.mjs",
       "export-download.mjs",
@@ -85,6 +86,15 @@
       {
         "from": "../js/pairing.mjs",
         "to": "js/pairing.mjs"
+      }
+    ],
+    "fileAssociations": [
+      {
+        "ext": "mindflow",
+        "name": "MindFlow 心智圖",
+        "description": "MindFlow 心智圖",
+        "icon": "assets/icon.ico",
+        "role": "Editor"
       }
     ],
     "win": {

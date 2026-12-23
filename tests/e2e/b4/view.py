@@ -337,7 +337,7 @@ def restore_confirm_and_undo(s):
     s.page.click('[data-version-restore]')
     text = s.page.locator('.version-preview__confirm').inner_text()
     s.shot('B310-desktop-confirm')
-    assert '取代目前' in text and '先自動留一份' in text and 'Ctrl+Z' in text, text
+    assert '取代目前' in text and '先自動留一份' in text and '復原' in text, text
     assert s.state() == before, '還沒按確定就改了'
     s.page.click('[data-version-cancel]')
     assert s.page.locator('.version-preview__confirm').is_hidden() and s.state() == before

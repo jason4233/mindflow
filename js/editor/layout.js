@@ -2,7 +2,7 @@
  * 全域與局部佈局引擎；只依賴 Doc 與 measureFn，絕不讀寫 DOM 或修改輸入資料。
  */
 
-import { getFloatingMeta } from './model.js'
+import { SPACING_MIN, getFloatingMeta } from './model.js'
 import { summarySideGroups } from './summary-geometry.js'
 import { DEFAULT_SPACING, getScopedSpacing } from './themes.js'
 import { iconStripSize } from './icon-strip.js'
@@ -48,7 +48,11 @@ export function isLayoutName(value) {
   return SUPPORTED_LAYOUTS.has(candidate)
 }
 
-export function layout(doc, measureFn) {
+/**
+ * keep：Map（節點編號 → 'left'｜'right'），平衡心智圖裡要留在這一側的節點。沒指定左右、自動分又會換邊的，
+ * 照 keep 排，並呼叫 onFlip(編號)。從第一個分到最後一個，前面留住的會算進後面的分法，所以排一次就找齊。
+ */
+export function layout(doc, measureFn, { keep = null, onFlip } = {}) {
   if (!doc?.root || typeof measureFn !== 'function') return new Map()
 
   const globalLayout = normalizeLayoutName(doc.layout)
@@ -63,7 +67,8 @@ export function layout(doc, measureFn) {
   const spread = { x: Math.max(1, scaleX), y: Math.max(1, scaleY) }
 
   const meta = buildMeta(doc.root, 0, measureFn, independentRoots)
-  const box = composeSubtree(meta, globalLayout, null, gap, doc.summaries)
+  const context = { summaries: doc.summaries, keep, onFlip }
+  const box = composeSubtree(meta, globalLayout, null, gap, context)
   applyManualOffsets(box.positions, meta)
   spreadAround(box.positions, doc.root.id, spread)
   const root = box.positions.get(doc.root.id)
@@ -78,7 +83,7 @@ export function layout(doc, measureFn) {
   for (const independent of independentRoots) {
     const anchor = getFloatingMeta(independent)
     const subMeta = buildMeta(independent, 0, measureFn)
-    const subBox = composeSubtree(subMeta, globalLayout, null, gap, doc.summaries)
+    const subBox = composeSubtree(subMeta, globalLayout, null, gap, context)
     if (!subBox.positions.get(independent.id)) continue
     applyManualOffsets(subBox.positions, subMeta)
     spreadAround(subBox.positions, independent.id, spread)
@@ -111,9 +116,9 @@ function buildMeta(node, depth, measureFn, excluded = []) {
 }
 
 // branchSide：平衡心智圖裡這棵子樹長在哪一側。只有中心主題左右分配，下面每一層都順著自己那一側往外長。
-function composeSubtree(meta, inheritedLayout, branchSide, inheritedGap, summaries) {
+function composeSubtree(meta, inheritedLayout, branchSide, inheritedGap, context) {
   const scoped = getScopedSpacing(meta.node)
-  const scale = { x: (scoped?.spacingH ?? DEFAULT_SPACING) / DEFAULT_SPACING, y: (scoped?.spacingV ?? DEFAULT_SPACING) / DEFAULT_SPACING }
+  const scale = { x: scopedScale(scoped?.spacingH), y: scopedScale(scoped?.spacingV) }
   const gap = { x: inheritedGap.x * Math.min(1, scale.x), y: inheritedGap.y * Math.min(1, scale.y) }
   const finish = () => {
     spreadAround(positions, meta.node.id, { x: Math.max(1, scale.x), y: Math.max(1, scale.y) })
@@ -126,13 +131,13 @@ function composeSubtree(meta, inheritedLayout, branchSide, inheritedGap, summari
   ]])
   if (meta.children.length === 0) return makeBox(meta, positions)
 
-  const compose = (child, side = null) => ({ meta: child, box: composeSubtree(child, localLayout, side, gap, summaries) })
+  const compose = (child, side = null) => ({ meta: child, box: composeSubtree(child, localLayout, side, gap, context) })
   if (localLayout === 'mindmap-both') {
     // 節點自己指定平衡心智圖時照它的（左右分）；繼承來的才順著所在側。
     const ownStructure = !isInheritStructure(meta.node.style?.structure)
     if (branchSide && !ownStructure) {
       arrangeVerticalGroup(meta, positions, meta.children.map(child => compose(child, branchSide)), branchSide === 'left' ? -1 : 1, 'mindmap-both', gap)
-    } else arrangeBalanced(meta, positions, compose, gap, summaries)
+    } else arrangeBalanced(meta, positions, compose, gap, context)
     return finish()
   }
 
@@ -150,14 +155,18 @@ function composeSubtree(meta, inheritedLayout, branchSide, inheritedGap, summari
 
 const ownSide = node => node?.side === 'left' || node?.side === 'right' ? node.side : null
 
-function arrangeBalanced(meta, positions, compose, gap, summaries) {
+function arrangeBalanced(meta, positions, compose, gap, { summaries, keep, onFlip }) {
   const groups = { left: [], right: [] }
   let leftHeight = 0
   let rightHeight = 0
   const together = summarySideGroups(meta.node, summaries)
   for (const childMeta of meta.children) {
     const group = together.get(childMeta.node.id)
-    const side = (group ? group.side : ownSide(childMeta.node)) || (leftHeight <= rightHeight ? 'left' : 'right')
+    const fixed = group ? group.side : ownSide(childMeta.node)
+    const auto = leftHeight <= rightHeight ? 'left' : 'right'
+    const kept = keep?.get(childMeta.node.id) ?? auto
+    const side = fixed || kept
+    if (!fixed && kept !== auto) onFlip(childMeta.node.id)
     if (group) group.side = side
     const child = compose(childMeta, side)
     groups[side].push(child)
@@ -278,8 +287,30 @@ function spreadAround(positions, anchorId, scale) {
   }
 }
 
+// 間距值換成倍率。10～80（舊版的範圍）算法一個字都沒變，舊檔打開位置一樣。
+// 低於 10 的新範圍繼續收緊，但倍率一直大於 0：空隙只會變窄，節點不會疊在一起。
+const NARROW_FROM = 10
+const NARROWEST_SCALE = 0.1
+
 function documentScale(value) {
-  return Math.max(0.72, Math.min(2.4, 1 + ((Number(value) || DEFAULT_SPACING) - DEFAULT_SPACING) / 50))
+  const spacing = spacingNumber(value)
+  const legacy = number => Math.max(0.72, Math.min(4.4, 1 + (number - DEFAULT_SPACING) / 50))
+  return spacing >= NARROW_FROM ? legacy(spacing) : narrowScale(spacing, legacy(NARROW_FROM))
+}
+
+function scopedScale(value) {
+  const spacing = spacingNumber(value)
+  return spacing >= NARROW_FROM ? spacing / DEFAULT_SPACING : narrowScale(spacing, NARROW_FROM / DEFAULT_SPACING)
+}
+
+// 0 是合法的值，不能當成沒填
+function spacingNumber(value) {
+  return value === null || value === undefined || !Number.isFinite(Number(value)) ? DEFAULT_SPACING : Number(value)
+}
+
+function narrowScale(spacing, from) {
+  const ratio = Math.max(0, (spacing - SPACING_MIN) / (NARROW_FROM - SPACING_MIN))
+  return NARROWEST_SCALE + (from - NARROWEST_SCALE) * ratio
 }
 
 function makeBox(meta, positions) {
