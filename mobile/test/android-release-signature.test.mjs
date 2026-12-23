@@ -175,15 +175,13 @@ function assertDesktopUntouched(run) {
 
 test('簽章一樣：放行；開關沒開時只放 MindFlow.apk，別的檔都不動、不報錯', { skip }, () => {
   prepare()
-  for (const settings of [{ certificateSha256: '', offerUpdateInApp: false }, RELEASE()]) {
-    const run = publish({ online: { 'MindFlow.apk': apk('a') }, settings, fresh: Buffer.concat([apk('a')]) })
-    assert.ok(run.ok, run.says + run.errors)
-    assert.match(run.says, /MindFlow\.apk：簽章一樣，手機可以直接更新。/)
-    assert.deepEqual(Object.keys(run.assets).sort(), [...Object.keys(DESKTOP), 'MindFlow.apk'].sort())
-    assertDesktopUntouched(run)
-    assert.match(run.uploadSays, /::notice title=手機 App 不會自己跳有新版::/)
-    assert.match(run.summary, new RegExp(`^### 手機版已經放上去：${CODE}\\n\\n- 這次的簽章：\`${fingerprints.a}\`\\n`))
-  }
+  const run = publish({ online: { 'MindFlow.apk': apk('a') }, settings: RELEASE(), fresh: Buffer.concat([apk('a')]) })
+  assert.ok(run.ok, run.says + run.errors)
+  assert.match(run.says, /MindFlow\.apk：簽章一樣，手機可以直接更新。/)
+  assert.deepEqual(Object.keys(run.assets).sort(), [...Object.keys(DESKTOP), 'MindFlow.apk'].sort())
+  assertDesktopUntouched(run)
+  assert.match(run.uploadSays, /::notice title=手機 App 不會自己跳有新版::/)
+  assert.match(run.summary, new RegExp(`^### 手機版已經放上去：${CODE}\\n\\n- 這次的簽章：\`${fingerprints.a}\`\\n`))
   // 線上本來就有帶版號的檔：開關關著時也不刪
   const kept = publish({ online: { 'MindFlow.apk': apk('a'), 'MindFlow-10040.apk': apk('a') }, settings: RELEASE() })
   assert.ok(kept.ok, kept.says + kept.errors)
@@ -212,22 +210,22 @@ test('線上有一個上傳到一半斷掉的檔：不拿它來比，也不說�
   assert.ok(run.ok, run.says + run.errors)
   assert.ok(!run.calls.some(call => call.includes('--pattern MindFlow-10040.apk')))
   // 傳完的那幾個照樣要比
-  assertStopped(publish({ online: { 'MindFlow.apk': apk('b'), 'MindFlow-10040.apk': apk('a') }, unfinished: 'MindFlow-10040.apk' }), '簽章跟線上的不一樣')
+  assert.match(publish({ online: { 'MindFlow.apk': apk('b'), 'MindFlow-10040.apk': apk('a') }, unfinished: 'MindFlow-10040.apk', settings: RELEASE() }).says, /::warning title=這一版換了簽章::/)
   // 唯一的那一個沒傳完：等於線上沒有手機版
-  assertStopped(publish({ online: { 'MindFlow.apk': apk('a') }, unfinished: 'MindFlow.apk' }), '線上沒有手機版可以比對')
+  assert.match(publish({ online: { 'MindFlow.apk': apk('a') }, unfinished: 'MindFlow.apk', settings: RELEASE() }).says, /線上還沒有手機版/)
 })
 
 test('做安裝檔的時候不用別次執行留下的 gradle 快取', () => {
   assert.doesNotMatch(workflow, /cache: gradle|gradle\/actions|actions\/cache/)
 })
 
-test('簽章不一樣：停下來，講原因和下一步，線上的檔不動', { skip }, () => {
+test('設定檔的指紋是空的：不管線上是什麼（簽章一樣、不一樣、混著、還沒有）都不發，講得出這次是哪一把', { skip }, () => {
   prepare()
-  const run = publish({ online: { 'MindFlow.apk': apk('b') } })
-  assertStopped(run, '簽章跟線上的不一樣')
-  for (const word of [fingerprints.a, fingerprints.b, '手機會說不能安裝', '下一步']) assert.ok(run.says.includes(word), word)
-  // 兩個檔裡有一個不一樣也要停
-  assertStopped(publish({ online: { 'MindFlow.apk': apk('a'), 'MindFlow-10040.apk': apk('b') } }), '簽章跟線上的不一樣')
+  for (const online of [{ 'MindFlow.apk': apk('a') }, { 'MindFlow.apk': apk('b') }, { 'MindFlow.apk': apk('a'), 'MindFlow-10040.apk': apk('b') }, {}, null]) {
+    const run = publish({ online })
+    assertStopped(run, '還沒有要發手機版')
+    assert.ok(run.says.includes(fingerprints.a))
+  }
 })
 
 test('換簽章的那一次：設定檔寫了這一把才放行，只放 MindFlow.apk；別把都不行', { skip }, () => {
@@ -245,7 +243,6 @@ test('換簽章的那一次：設定檔寫了這一把才放行，只放 MindFlo
 test('線上還沒有手機版：設定檔寫了這一把才發', { skip }, () => {
   prepare()
   for (const online of [null, {}]) {
-    assertStopped(publish({ online }), '線上沒有手機版可以比對')
     const run = publish({ online, settings: RELEASE() })
     assert.ok(run.ok, run.says + run.errors)
     assert.equal(digest(run.assets['MindFlow.apk']), digest(apk('a')))
@@ -254,7 +251,7 @@ test('線上還沒有手機版：設定檔寫了這一把才發', { skip }, () =
 
 test('線上的檔查不到、抓不到、沒抓完整、壞掉：都停下來，就算設定檔寫了這一把', { skip }, () => {
   prepare()
-  for (const settings of [undefined, RELEASE()]) {
+  for (const settings of [RELEASE()]) {
     for (const [mode, title] of [['release-500', '查不到線上現在是哪一版'], ['release-offline', '查不到線上現在是哪一版'], ['release-garbage', '看不懂線上的檔案清單'], ['download-fail', '線上的 MindFlow.apk 抓不下來'], ['short', '線上的 MindFlow.apk 沒有抓完整']]) {
       assertStopped(publish({ mode, settings }), title)
     }
@@ -277,7 +274,7 @@ test('這次的檔沒有簽章、設定檔讀不到或寫錯：都停下來', { 
 
 test('main 已經往前走、或根本不是 main：不發', { skip }, () => {
   prepare()
-  const stale = publish({ online: { 'MindFlow.apk': apk('a') }, main: 'f'.repeat(40) })
+  const stale = publish({ online: { 'MindFlow.apk': apk('a') }, main: 'f'.repeat(40), settings: RELEASE() })
   assert.ok(stale.ok)
   // 綠燈，但一定要講沒有放上去：旁邊的警告和摘要第一行都要有
   assert.match(stale.uploadSays, /^::warning title=這次沒有放上去::main 已經有更新的版本.*線上的手機版沒有換。下一步：.*沒有.*就按 Run workflow，選 main 再跑一次/m)
@@ -316,7 +313,7 @@ test('main 發版時四個值少任何一個：停下來，不做出任何簽好
   for (const secret of [values.ANDROID_KEYSTORE_BASE64, STORE_PASSWORD]) assert.ok(!(good.stdout + good.stderr).includes(secret))
   // 簽好的檔接著走發佈：設定檔放行才發得出去
   const fresh = readFileSync(`${good.dir}/temp/dist/MindFlow-${CODE}.apk`)
-  assertStopped(publish({ fresh }), '簽章跟線上的不一樣')
+  assertStopped(publish({ fresh }), '還沒有要發手機版')
   assert.ok(publish({ fresh, settings: RELEASE() }).ok)
 })
 

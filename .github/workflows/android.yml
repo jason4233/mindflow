@@ -490,7 +490,9 @@ jobs:
           if [[ -n "$allowed" && ! "$allowed" =~ ^[0-9a-f]{64}$ ]]; then
             stop "簽章設定檔的指紋格式不對" "certificateSha256 要是 64 個小寫英數字，中間沒有冒號。"
           fi
-          if [[ -n "$allowed" && "$allowed" != "$new" ]]; then
+          # An empty fingerprint means the phone app is not meant to go out yet, whatever is published now.
+          [[ -n "$allowed" ]] || stop "還沒有要發手機版" "mobile/android/release-signing.json 的 certificateSha256 是空的。要發的時候再把金鑰的指紋寫進去，這次用的是 ${new}。"
+          if [[ "$allowed" != "$new" ]]; then
             stop "簽章跟設定檔寫的不是同一把" "這次用的是 ${new}，設定檔只准 ${allowed}。下一步：先查 release 環境的金鑰是不是被換過，不要直接改設定檔。"
           fi
 
@@ -507,7 +509,6 @@ jobs:
 
           changed=no
           if [[ -z "$published" ]]; then
-            [[ -n "$allowed" ]] || stop "線上沒有手機版可以比對" "第一次發，要先把這把金鑰的指紋寫進 mobile/android/release-signing.json 的 certificateSha256。這次用的是 ${new}。"
             echo "線上還沒有手機版；這次的簽章跟設定檔寫的同一把，可以發。"
           fi
           mkdir -p "$RUNNER_TEMP/published"
@@ -519,11 +520,9 @@ jobs:
             old="$(certificate "$file")" || stop "線上的 $name 壞掉了" "讀不出簽章，沒辦法比對。下一步：給 Claude 看；確定壞掉就先把那個檔從 latest 拿掉，再按 Re-run failed jobs。"
             if [[ "$old" == "$new" ]]; then
               echo "${name}：簽章一樣，手機可以直接更新。"
-            elif [[ -n "$allowed" ]]; then
+            else
               changed=yes
               echo "::warning title=這一版換了簽章::線上的 $name 是 ${old}，這次是 ${new}。設定檔已經放行這一把。裝著舊版的手機不能直接更新，要照「手機換到固定簽章」的步驟做。"
-            else
-              stop "簽章跟線上的不一樣" "線上的 $name 是 ${old}，這次是 ${new}。發出去的話，手機會說不能安裝。下一步：如果不是故意換金鑰，先查 release 環境的金鑰；如果是，就把 $new 寫進 mobile/android/release-signing.json 的 certificateSha256。"
             fi
           done <<< "$published"
           { echo "new=$new"; echo "changed=$changed"; } >> "$GITHUB_OUTPUT"

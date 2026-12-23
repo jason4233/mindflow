@@ -290,7 +290,7 @@ export class EditController {
       const { touched } = this.session
       this.cleanup()
       // 打了又改回原樣：中途存過的那份要蓋回來
-      if (touched) this.onLiveChange?.()
+      if (touched) this.onLiveChange?.({ settled: true })
       return true
     }
     const next = normalizeEditableText(readText(textElement))

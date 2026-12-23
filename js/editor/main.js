@@ -167,8 +167,9 @@ const edit = new EditController({
   nodesLayer: elements.nodesLayer,
   onCommit: (id, text) => manager.execute(updateText(doc, id, text)),
   // 編輯中每次輸入都排一次快照存檔（有 max-wait，連續輸入不會被無限延後）
-  onLiveChange: () => {
-    scheduleLiveSave()
+  // settled：打完了、內容跟原來一樣。已經排好的那次存檔就會寫對，重新計時反而晚
+  onLiveChange: ({ settled = false } = {}) => {
+    if (!settled || liveSaveTimer === null) scheduleLiveSave()
     lookOnly(() => liveSize.update())
     edit.positionToolbar?.()
   },

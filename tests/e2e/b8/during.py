@@ -665,6 +665,26 @@ def esc_when_full(p, label):
     check(f'{label}_stored_after_room', got == {'ok': True} and p.saved('b') == long, (got, repr(p.saved('b'))[:40]))
 
 
+def undone_then_enter(p, label):
+    """拆開版外審 1：刪掉一個字、已經自動存了，補回來再按 Enter：補回來的那次存檔照原來的時間，不因為 Enter 往後推"""
+    for gap in (400, 600, 790):
+        p.page.clock.install()
+        reload_with(p, TAILED)
+        whole = p.saved('b')
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.clock.pause_at(p.page.evaluate('Date.now()') + 1000)
+        p.page.keyboard.press('Backspace')
+        p.page.clock.run_for(1000)
+        check(f'{label}_{gap}_shorter_saved', p.saved('b') == whole[:-1], repr(p.saved('b')))
+        p.page.keyboard.insert_text(whole[-1])
+        p.page.clock.run_for(gap)
+        p.page.keyboard.press('Enter')
+        p.page.clock.run_for(810 - gap)
+        check(f'{label}_{gap}_whole_saved', p.saved('b') == whole, repr(p.saved('b')))
+        p.page.clock.resume()
+
+
 def padding_drag(p, label):
     """r2-4：打字中的節點從內距按下滑到別的節點，不能搬節點"""
     shape = "async () => { const s = await import('/js/store.js'); const walk = n => [n.id, n.children.map(walk)]; return JSON.stringify(walk(s.loadDocument('doc').root)) }"
@@ -684,7 +704,7 @@ def padding_drag(p, label):
     check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
 
 
-CASES = [(zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+CASES = [(undone_then_enter, ('pc', 'phone')), (zero_width_again, ('pc', 'phone')), (zero_width_into_empty, ('pc', 'phone')), (zero_width_after_erase, ('pc', 'phone')), (history_write_fails, ('pc',)), (only_zero_width, ('pc', 'phone')), (nearly_full, ('pc', 'phone')), (esc_when_full, ('pc',)), (pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
