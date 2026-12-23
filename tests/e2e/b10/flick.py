@@ -90,6 +90,20 @@ try:
         check('正在打的字裡面不擋', not any(got), got)
         p.context.close()
 
+        # 一指按著畫布、另一指在正在打的字裡面滑：畫布那指擋、字裡面那指不擋
+        p = phone()
+        p.tap_node('b'); p.tap('[data-touch-action="insertChild"]'); p.page.keyboard.insert_text('一段打到一半的比較長的字')
+        t = p.box('.mind-node.is-editing .mind-node__text')
+        y = t['y'] + t['height'] / 2
+        p.js("(() => { window.__two = []; window.addEventListener('touchmove', e => window.__two.push([Boolean(e.target.closest?.('.is-editing')), e.defaultPrevented]), { passive: true }) })()")
+        p.touch('touchStart', (1, 30, 300)); p.touch('touchStart', (1, 30, 300), (2, t['x'] + 4, y))
+        for k in range(1, 7):
+            p.touch('touchMove', (1, 30 + k * 4, 300 + k * 4), (2, t['x'] + 4 + k * 5, y)); p.wait(16)
+        p.touch('touchEnd'); p.wait(300)
+        got = p.js('window.__two')
+        check('兩指：字裡面那指不擋、畫布那指擋', any(inside for inside, _ in got) and any(not inside for inside, _ in got) and all(blocked != inside for inside, blocked in got), got)
+        p.context.close()
+
         # 收合鈕：手抖幾個像素還是要點得到
         p = phone()
         p.tap_node('a')

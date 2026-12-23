@@ -22,6 +22,12 @@ test('壞紀錄之後照樣能記新的', () => {
   assert.deepEqual(structuresAt(log, AT), { a: 'org' })
 })
 
+test('排法值不是字串的整筆當作沒有，不丟例外', () => {
+  for (const value of [['org'], { toString: 3 }, 0, null, true]) {
+    assert.equal(structuresAt([{ at: AT, structures: { a: value } }], AT), null, JSON.stringify(value))
+  }
+})
+
 test('沒有任何局部排法的紀錄是有效的', () => {
   assert.deepEqual(structuresAt([{ at: AT, structures: {} }], AT), {})
 })

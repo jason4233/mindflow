@@ -329,8 +329,8 @@ export function initTouchGestures(ctx) {
   }
 
   // 甩動畫布時瀏覽器仍把它當成捲動，下一次點按會被拿去「停住捲動」；要用非 passive 的 touchmove 擋掉。
-  // 只擋畫布手勢有接手的手指（打字中的文字框不在 pointers 裡）。
-  const blockScroll = event => { if (pointers.size && event.cancelable) event.preventDefault() }
+  // 正在打字的那一格不擋：一指按著畫布時，另一指照樣能在字裡面選字。
+  const blockScroll = event => { if (pointers.size && event.cancelable && !event.target.closest?.('.mind-node.is-editing')) event.preventDefault() }
   // 按著的元素中途被重畫拿掉，事件就傳不到畫布，所以元素本身也要聽
   const onTouchStart = event => event.target.addEventListener('touchmove', blockScroll, { passive: false })
 

@@ -153,7 +153,14 @@ export class EditController {
         if (this.session && document.activeElement !== this.session.textElement && !this.toolbar?.contains(document.activeElement)) this.commit()
       })
     }
-    const selectionChange = () => this.captureRange()
+    const selectionChange = () => {
+      this.captureRange()
+      // 空節點墊著一個看不見的字元：還只有它的時候，記下游標在哪——全選就是會被取代，否則會留在字的後面或前面
+      if (session.originalHtml !== '\u200b' || textElement.textContent !== '\u200b') return
+      const selection = window.getSelection()
+      if (!textElement.contains(selection.anchorNode)) return
+      session.placeholder = String(selection).includes('\u200b') ? null : selection.anchorOffset === 0 ? 'last' : 'first'
+    }
     const liveChange = () => {
       session.touched = true
       if (typeof this.onLiveChange === 'function') this.onLiveChange()
@@ -267,7 +274,7 @@ export class EditController {
     if (!this.session || this.session.finishing) return false
     this.onBeforeCommit?.()
     this.session.finishing = true
-    const { id, textElement, original, originalHtml, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
+    const { id, textElement, original, originalHtml, placeholder, pendingStyle, pendingMetadata, checkpoints = [] } = this.session
     // 畫面上一個字都沒動：不讀回來再寫（空節點的佔位字元、結尾的換行都會走樣），也不多一步復原
     if (textElement.innerHTML === originalHtml && !Object.keys(pendingStyle).length && !Object.keys(pendingMetadata).length) {
       const { touched } = this.session
@@ -276,12 +283,14 @@ export class EditController {
       if (touched) this.onLiveChange?.()
       return true
     }
-    const next = withoutPlaceholder(normalizeEditableText(readText(textElement)), originalHtml)
+    const next = withoutPlaceholder(normalizeEditableText(readText(textElement)), placeholder)
     const richHtml = normalizeRichHtml(textElement.innerHTML)
     const richChanged = richHtml !== normalizeRichHtml(originalHtml)
     this.cleanup()
     const richText = hasRichFormatting(richHtml) ? richHtml : null
-    for (const step of checkpoints) runAction('commitTextEdit', { id, text: step.text, richText: step.richText })
+    // 分步寫的只要有一步改到文件就算收下：最後一步可能跟前一步一樣（貼上又刪掉）
+    let stepped = false
+    for (const step of checkpoints) stepped = runAction('commitTextEdit', { id, text: step.text, richText: step.richText }) !== false || stepped
     const committed = runAction('commitTextEdit', {
       id,
       text: next,
@@ -291,7 +300,7 @@ export class EditController {
       pendingMetadata
     })
     // 保留舊注入點供獨立使用 EditController 的呼叫端；主編輯器由 batch action 接管。
-    if (committed === false && next !== original && typeof this.onCommit === 'function') this.onCommit(id, next)
+    if (committed === false && !stepped && next !== original && typeof this.onCommit === 'function') this.onCommit(id, next)
     return true
   }
 
@@ -462,8 +471,13 @@ export class EditController {
 }
 
 /** 進行中那次編輯畫面上的字。 */
-function readSession({ id, textElement, original, originalHtml }) {
-  const text = withoutPlaceholder(normalizeEditableText(readText(textElement)), originalHtml)
+function readSession({ id, textElement, original, originalHtml, placeholder }) {
+  // 畫面一個字都沒動：回原文，不重新解析（結尾的換行一解析就少一個，存檔會把它寫回去）
+  if (originalHtml !== undefined && textElement.innerHTML === originalHtml) {
+    const html = typeof document === 'undefined' ? '' : normalizeRichHtml(originalHtml)
+    return { id, text: original, richText: hasRichFormatting(html) ? html : null, changed: false }
+  }
+  const text = withoutPlaceholder(normalizeEditableText(readText(textElement)), placeholder)
   // richText 必須跟著走：render 只要 richText 非空就優先畫它，
   // 只存 plain text 會讓重載後看到「舊 HTML 蓋住新文字」。
   // 無 DOM 環境（純函數單元測試）只回 plain text。
@@ -497,9 +511,12 @@ function normalizeEditableText(text) {
   return String(text).replace(/\r/g, '').replace(/\n$/, '')
 }
 
-// 空節點畫面上墊著一個看不見的字元，打字打在它旁邊時不能一起存進去
-function withoutPlaceholder(text, originalHtml) {
-  return originalHtml === '\u200b' ? text.replace(/\u200b/g, '') : text
+// 空節點畫面上墊著一個看不見的字元：它還在就只拿掉那一個，自己打的、貼的同一種字元留著
+function withoutPlaceholder(text, placeholder) {
+  if (text === '\u200b') return ''
+  if (placeholder === 'first') return text.replace('\u200b', '')
+  if (placeholder === 'last') return text.replace(/\u200b(?!.*\u200b)/su, '')
+  return text
 }
 
 function normalizeRichHtml(html) {

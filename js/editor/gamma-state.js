@@ -43,7 +43,8 @@ export const STRUCTURE_LOG_CHARS = 20_000
 
 /** 節點編號 → 認得的排法名稱；壞掉的紀錄一律當作沒有。 */
 export function isStructures(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.values(value).every(isLayoutName)
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+    && Object.values(value).every(item => typeof item === 'string' && isLayoutName(item))
 }
 
 const isEntry = item => typeof item?.at === 'string' && isStructures(item.structures)

@@ -443,7 +443,88 @@ def moving_lines(p, label):
     check(f'{label}_line_still', gaps[0] == gaps[1], gaps)
 
 
-CASES = [(moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
+# 外審第 2 輪（astra-ui-r2）1、2、3、4、10
+TAILED = """async () => { const s = await import('/js/store.js'); const d = s.loadDocument('doc')
+  d.root.children.find(n => n.id === 'a').children[1].text = 'A\\n'
+  d.root.children.find(n => n.id === 'w').text = ''
+  s.saveDocument(d); await s.flushStorage?.() }"""
+PASTE = """t => { const data = new DataTransfer(); data.setData('text/plain', t)
+  document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })) }"""
+
+
+def pending_autosave_keeps_newline(p, label):
+    """r2-1：前一步排定的自動存檔不能把沒動過的結尾換行吃掉"""
+    reload_with(p, TAILED)
+    p.edit('b')
+    p.page.keyboard.insert_text('改過')
+    p.page.keyboard.press('Enter')
+    p.page.evaluate("s => document.querySelector(s).dispatchEvent(new MouseEvent('dblclick', { bubbles: true, cancelable: true }))", p.q('a2'))
+    p.wait(1200)
+    p.page.keyboard.press('Enter')
+    p.wait(900)
+    check(f'{label}_newline_kept', p.saved('a2') == 'A\n', repr(p.saved('a2')))
+
+
+def paste_then_delete(p, label):
+    """r2-2：貼上後刪回貼上前的樣子，收下後字還在（重開也在）"""
+    # plain 是對照組：沒貼上的普通打字
+    for name, pastes in (('plain', 0), ('erase', -1), ('once', 1), ('twice', 2)):
+        p.page.reload()
+        p.page.wait_for_selector(p.q('img'))
+        p.wait(900)
+        before = p.saved('b')
+        p.edit('b')
+        p.page.keyboard.press('End')
+        p.page.keyboard.insert_text('PREQ' if pastes < 0 else 'PRE')
+        for _ in range(max(0, pastes)):
+            p.page.evaluate(PASTE, 'P')
+            p.wait(100)
+        p.wait(350)
+        if pastes:
+            p.page.keyboard.press('Backspace')
+        p.page.keyboard.press('Enter')
+        want = before + 'PRE' + 'P' * max(0, pastes - 1)
+        p.wait(900)
+        check(f'{label}_{name}_saved', p.saved('b') == want, (want, p.saved('b')))
+
+
+def zero_width_space(p, label):
+    """r2-3：空節點只拿掉墊著的那一個佔位字元，自己貼進來的留著"""
+    for name, collapse in (('replace', None), ('caret_end', 'End'), ('caret_start', 'Home')):
+        reload_with(p, TAILED)
+        p.edit('w')
+        if collapse:
+            p.page.evaluate("end => { const s = getSelection(); end ? s.collapseToEnd() : s.collapseToStart() }", collapse == 'End')
+            p.wait(200)
+        if p.kind == 'pc':
+            p.page.keyboard.insert_text('a\u200bb')
+        else:
+            p.page.evaluate(PASTE, 'a\u200bb')
+        p.wait(200)
+        p.page.keyboard.press('Enter')
+        check(f'{label}_{name}', p.saved('w') == 'a\u200bb', repr(p.saved('w')))
+
+
+def padding_drag(p, label):
+    """r2-4：打字中的節點從內距按下滑到別的節點，不能搬節點"""
+    shape = "async () => { const s = await import('/js/store.js'); const walk = n => [n.id, n.children.map(walk)]; return JSON.stringify(walk(s.loadDocument('doc').root)) }"
+    before = p.page.evaluate(shape)
+    p.edit('b')
+    p.wait(600)
+    a, b = p.box(p.q('a')), p.box(p.q('b'))
+    cdp = p.context.new_cdp_session(p.page)
+    start = (b['x'] + 4, b['y'] + b['height'] / 2)
+    end = (a['x'] + a['width'] / 2, a['y'] + a['height'] / 2)
+    cdp.send('Input.dispatchTouchEvent', {'type': 'touchStart', 'touchPoints': [{'x': start[0], 'y': start[1]}]})
+    for step in range(1, 9):
+        cdp.send('Input.dispatchTouchEvent', {'type': 'touchMove', 'touchPoints': [{'x': start[0] + (end[0] - start[0]) * step / 8, 'y': start[1] + (end[1] - start[1]) * step / 8}]})
+        p.wait(30)
+    cdp.send('Input.dispatchTouchEvent', {'type': 'touchEnd', 'touchPoints': []})
+    p.wait(1200)
+    check(f'{label}_not_moved', p.page.evaluate(shape) == before, p.page.evaluate(shape))
+
+
+CASES = [(pending_autosave_keeps_newline, ('pc', 'phone')), (paste_then_delete, ('phone',)), (zero_width_space, ('pc', 'phone')), (padding_drag, ('phone',)), (moving_lines, ('pc',)), (esc_with_panels, ('pc',)), (replace_word, ('pc',)), (untouched, ('pc', 'phone')), (paste_undo, ('phone',)), (write_failure, ('pc',)), (padding_press, ('phone',)), (edge_nodes, ('pc', 'phone')), (visible_not_moved, ('pc', 'phone')), (outline_keyboard, ('phone',)), (landscape_image, ('land',)),
          (emptied, ('pc', 'phone')), (double_click_word, ('pc',)), (summary_left_edge, ('phone',)), (drawer_shadow, ('phone',)), (version_preview, ('pc', 'phone'))]
 
 
