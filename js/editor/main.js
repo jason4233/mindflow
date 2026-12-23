@@ -643,16 +643,13 @@ function applyLiveEditToDoc() {
 
 // 離開、關視窗、進背景之前：每一種打到一半的輸入都先收進文件。
 // 節點、大綱、關聯線、概要、檔名離開焦點就會收下；備註不會，另外登記（ctx.settlers）。
-// 有一樣收不進去（備註的節點不在了、正在演示）就回 false。
 function settleInputs() {
-  let settled = true
   if (edit?.session && !edit.session.finishing) edit.commit()
   const active = document.activeElement
   if (active?.closest?.('[data-outline-text], .feature-inline-editor, #document-title')) active.blur()
   for (const settle of settlers) {
-    try { if (settle() === false) settled = false } catch (error) { settled = false; console.error('MindFlow：打到一半的字沒有收下', error) }
+    try { settle() } catch (error) { console.error('MindFlow：打到一半的字沒有收下', error) }
   }
-  return settled
 }
 
 /** 給版本還原、看大圖：先收下、存好，回報有沒有存成功。 */
@@ -862,11 +859,7 @@ function bindZoomControls() {
 
 window.addEventListener('beforeunload', () => saveNow(true))
 // 電腦版雙擊別的 .mindflow 檔：主程式換頁之前先來問這一張存好了沒（desktop/open-file.mjs）
-// 換頁之後框裡的字就沒了，所以比平常存檔嚴一點：收不進去的也不放行
-window.__mindflowFlushLocal = async () => {
-  const stored = await flushLocal()
-  return stored.ok && !settleInputs() ? { ok: false, why: 'note' } : stored
-}
+window.__mindflowFlushLocal = flushLocal
 // Android：返回鍵先結束文字編輯、再回首頁；App 進背景時立即存檔並推送同步（不等 45 秒）
 initializeMobileApp({
   page: 'editor',

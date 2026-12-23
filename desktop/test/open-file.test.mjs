@@ -39,14 +39,14 @@ test('讀檔：太大、找不到、是資料夾都講清楚；上限跟匯入�
   assert.equal(MAX_OPEN_BYTES, LIMITS.fileBytes)
 })
 
-function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0, crashed = false } = {}) {
+function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true }, result = { ok: true }, readyAfterMs = 0, crashed = false, busy = url !== HOME, answer = 0 } = {}) {
   const log = []
-  const details = []
   const contents = new EventEmitter()
   contents.isDestroyed = () => false
   contents.isCrashed = () => crashed
   contents.getURL = () => url
   contents.executeJavaScript = async script => {
+    if (script.includes('.inline-rename')) { if (busy instanceof Error) throw busy; return busy }
     if (script.includes('__mindflowFlushLocal')) { log.push('flush'); if (flush instanceof Error) throw flush; return flush }
     return new Function('window', `return ${script}`)(page)
   }
@@ -61,9 +61,12 @@ function fakeApp({ url = 'mindflow://app/editor.html?id=d1', flush = { ok: true 
     }
   }, readyAfterMs)
   const window = { isDestroyed: () => false, webContents: contents, loadURL: async next => { url = next; log.push(['load', next]) } }
-  const dialog = { showMessageBox: async (_window, options) => { log.push(['tell', options.message]); details.push(options.detail); return { response: 0 } } }
+  const dialog = { showMessageBox: async (_window, options) => {
+    log.push([options.type === 'question' ? 'ask' : 'tell', options.message])
+    return { response: options.type === 'question' ? answer : 0 }
+  } }
   const opener = createFileOpener({ getWindow: () => window, homeUrl: HOME, dialog, timeoutMs: 200 })
-  return { log, details, opener, setUrl: next => { url = next } }
+  return { log, opener, setUrl: next => { url = next } }
 }
 
 test('開機完成前先排著；開時先存好、回首頁、再匯入', async t => {
@@ -75,7 +78,7 @@ test('開機完成前先排著；開時先存好、回首頁、再匯入', async
   assert.deepEqual(app.log, [])
   app.opener.start()
   await done
-  assert.deepEqual(app.log, ['flush', ['load', HOME], ['open', '甲.mindflow']])
+  assert.deepEqual(app.log, [['ask', '要打開「甲.mindflow」嗎？'], 'flush', ['load', HOME], ['open', '甲.mindflow']])
 })
 
 test('首頁載完了、匯入的功能還沒掛上：等它好了才匯入，不能停在首頁什麼都不說', async t => {
@@ -116,7 +119,7 @@ test('目前的圖存不進去就不換；壞檔講出匯入給的原因；讀�
   const stuck = fakeApp({ flush: { ok: false } })
   stuck.opener.start()
   await stuck.opener.request(file)
-  assert.deepEqual(stuck.log, ['flush', ['tell', '「甲.mindflow」先沒有打開']])
+  assert.deepEqual(stuck.log, [['ask', '要打開「甲.mindflow」嗎？'], 'flush', ['tell', '「甲.mindflow」先沒有打開']])
   const broken = fakeApp({ url: HOME, result: { ok: false, message: '檔案壞掉了' } })
   broken.opener.start()
   await broken.opener.request(file)
@@ -135,7 +138,7 @@ test('頁面沒有明確說存好了就不換頁；頁面已經當掉才直接�
     const app = fakeApp({ flush })
     app.opener.start()
     await app.opener.request(file)
-    assert.deepEqual(app.log, ['flush', ['tell', '「甲.mindflow」先沒有打開']], String(flush))
+    assert.deepEqual(app.log, [['ask', '要打開「甲.mindflow」嗎？'], 'flush', ['tell', '「甲.mindflow」先沒有打開']], String(flush))
   }
   const crashed = fakeApp({ crashed: true })
   crashed.opener.start()
@@ -143,46 +146,16 @@ test('頁面沒有明確說存好了就不換頁；頁面已經當掉才直接�
   assert.deepEqual(crashed.log, [['load', HOME], ['open', '甲.mindflow']])
 })
 
-test('小視窗開著、格子裡有草稿、備註收不進去都不換頁，而且講得出是哪一樣（拆開版外審 7-2、7-3、8-1、8-2）', async t => {
+test('正在看圖、首頁有東西開著都先問；按「先不要」什麼都不動；首頁閒著直接開（拆開版外審 7～9）', async t => {
   const file = join(await folder(t), '甲.mindflow')
   await writeFile(file, '{}')
-  // 真的把送進頁面的那段程式跑一次：小視窗開著就不會去問存檔
-  const ask = async (open, flush, { focused = null, front = true, drafts = [] } = {}) => {
-    const contents = new EventEmitter()
-    let script
-    contents.getURL = () => HOME
-    contents.executeJavaScript = async code => { script ??= code; return { ok: false } }
-    const opener = createFileOpener({ getWindow: () => ({ isDestroyed: () => false, webContents: contents, loadURL: async () => {} }), homeUrl: HOME, dialog: { showMessageBox: async () => {} }, timeoutMs: 200 })
-    opener.start()
-    await opener.request(file)
-    const page = flush ? { __mindflowFlushLocal: flush } : {}
-    const result = await new Function('window', 'document', `return ${script}`)(page, { activeElement: focused, hasFocus: () => front, querySelector: selector => (selector === 'dialog[open]' ? open : null), querySelectorAll: () => drafts })
-    return result
-  }
-  let asked = 0
-  const stored = () => { asked += 1; return { ok: true } }
-  assert.deepEqual(await ask({}, stored), { ok: false, why: 'dialog' })
-  assert.deepEqual(await ask({}, null), { ok: false, why: 'dialog' })
-  assert.equal(asked, 0)
-  assert.deepEqual(await ask(null, stored), { ok: true })
-  assert.deepEqual(await ask(null, null), { ok: true })
-  // 首頁正在改檔名：先離開焦點讓它收下
-  const box = () => { const sent = []; return { sent, matches: () => true, blur: () => sent.push('離開'), dispatchEvent: event => sent.push(event.type) } }
-  const [near, far] = [box(), box()]
-  await ask(null, null, { focused: near })
-  await ask(null, null, { focused: far, front: false })
-  assert.deepEqual([near.sent, far.sent], [['離開'], ['離開', 'change', 'blur']])
-  const draft = (value, shown) => ({ value, getClientRects: () => (shown ? [{}] : []) })
-  assert.deepEqual(await ask(null, stored, { drafts: [draft('', true), draft('新字', true)] }), { ok: false, why: 'draft' })
-  assert.deepEqual(await ask(null, stored, { drafts: [draft('', true), draft('面板關著', false)] }), { ok: true })
-  assert.deepEqual(await ask(null, () => { throw new Error('壞了') }), { ok: false })
-  for (const [why, said] of [['dialog', /小視窗還開著/u], ['draft', /取代為.*版本名稱/u], ['note', /備註還沒存進去/u], ['別的', /還沒存好/u]]) {
-    const app = fakeApp({ flush: { ok: false, why } })
-    app.opener.start()
-    await app.opener.request(file)
-    assert.deepEqual(app.log, ['flush', ['tell', '「甲.mindflow」先沒有打開']])
-    assert.match(app.details[0], said)
-  }
+  const run = async options => { const app = fakeApp(options); app.opener.start(); await app.opener.request(file); return app.log }
+  const asked = ['ask', '要打開「甲.mindflow」嗎？']
+  assert.deepEqual(await run({ answer: 1 }), [asked])
+  assert.deepEqual(await run({ url: HOME, busy: true, answer: 1 }), [asked])
+  assert.deepEqual(await run({ url: HOME }), ['flush', ['open', '甲.mindflow']])
+  // 問不出頁面在做什麼，也先問他
+  assert.deepEqual(await run({ url: HOME, busy: new Error('頁面沒有回應'), answer: 1 }), [asked])
 })
 
 test('安裝檔登記 .mindflow 用現有圖示，新模組有打包進去', () => {

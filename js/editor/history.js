@@ -101,7 +101,6 @@ function createHistoryPanel(ctx) {
   nameInput.maxLength = NAME_LENGTH
   nameInput.placeholder = '幫這個版本取名字'
   nameInput.setAttribute('aria-label', '版本名稱')
-  nameInput.dataset.draft = ''
   const save = document.createElement('button')
   save.type = 'button'
   save.className = 'phasec-primary-button'

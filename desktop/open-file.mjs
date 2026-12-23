@@ -11,27 +11,14 @@ const STORE_TIMEOUT_MS = 5_000
 const LOAD_TIMEOUT_MS = 15_000
 // 頁面載完之後程式還要跑起來，匯入的功能才會掛上去
 const READY_TIMEOUT_MS = 10_000
-// 換頁之後框裡的字就沒了，按確定才算數的都先不換：小視窗（插入連結、公式、同步設定）、標了 data-draft 的格子。
-// 編輯器才有存檔的入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
-const FLUSH_SCRIPT = `(async () => {
-  if (document.querySelector('dialog[open]')) return { ok: false, why: 'dialog' }
-  // 首頁改檔名、浮水印的字：離開焦點就會收下，等它收完。視窗不在最前面時瀏覽器不會送這兩個事件，自己補
-  const box = document.activeElement
-  if (box?.matches?.('textarea, input:not([type=checkbox], [type=radio], [type=file])')) {
-    const quiet = !document.hasFocus()
-    box.blur()
-    if (quiet) for (const type of ['change', 'blur']) box.dispatchEvent(new Event(type, { bubbles: type === 'change' }))
-    await new Promise(done => setTimeout(done, 100))
-  }
-  if ([...document.querySelectorAll('[data-draft]')].some(box => box.value && box.getClientRects().length)) return { ok: false, why: 'draft' }
-  return window.__mindflowFlushLocal ? window.__mindflowFlushLocal() : { ok: !document.querySelector('.mind-node') }
-})().catch(error => { console.error(error); return { ok: false } })`
+// 編輯器才有這個入口；沒有入口、畫面上也沒有圖（首頁、還沒載完）就沒有東西要存。中途出錯當成沒存好。
+const FLUSH_SCRIPT = `window.__mindflowFlushLocal
+  ? Promise.resolve().then(window.__mindflowFlushLocal).catch(error => { console.error(error); return { ok: false } })
+  : { ok: !document.querySelector('.mind-node') }`
 
-const WHY = {
-  dialog: '有一個小視窗還開著。先按完或關掉它，再雙擊一次。',
-  draft: '「取代為」或「版本名稱」那一格打了字，還沒按確定。先按完，或關掉那個面板，再雙擊一次。',
-  note: '有一則備註還沒存進去（它的節點不在了，或正在演示）。先離開演示，或把字複製起來、關掉備註，再雙擊一次。'
-}
+// 換頁會清掉還沒按確定的字（插入連結、公式、取代為、版本名稱…）。正在看圖、或首頁有東西開著，就先問他；
+// 不去猜哪一格有字：那種格子一直會變多，漏掉一個就是字不見。看不出來也問。
+const BUSY_SCRIPT = `Boolean(document.querySelector('.mind-node, dialog[open], .inline-rename'))`
 
 /** argv 第一個是執行檔本身；開關（-- 開頭）和其他東西一律不理。 */
 export function mindflowFileFromArgv(argv, cwd = process.cwd()) {
@@ -58,15 +45,14 @@ export async function readMindflowFile(path, { maxBytes = MAX_OPEN_BYTES } = {})
   }
 }
 
-/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好（回要跟他說的話）；頁面已經當掉就沒有東西可以等。 */
-async function reasonToStay(window, timeoutMs) {
-  if (window.webContents.isCrashed?.()) return null
-  const unsaved = '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。'
+/** 換頁之前：請頁面收下打到一半的字、存好。沒有明確說存好了，都算沒存好；頁面已經當掉就沒有東西可以等。 */
+async function pageStored(window, timeoutMs) {
+  if (window.webContents.isCrashed?.()) return true
   let timer
-  const timeout = new Promise(done => { timer = setTimeout(() => done(unsaved), timeoutMs) })
+  const timeout = new Promise(done => { timer = setTimeout(() => done(false), timeoutMs) })
   const flush = window.webContents.executeJavaScript(FLUSH_SCRIPT, true).then(
-    result => result?.ok === true ? null : WHY[result?.why] || unsaved,
-    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return unsaved }
+    result => result?.ok === true,
+    error => { console.error('MindFlow 換頁前沒有收到頁面的回覆:', error?.message || error); return false }
   )
   return Promise.race([flush, timeout]).finally(() => clearTimeout(timer))
 }
@@ -89,14 +75,26 @@ export function createFileOpener({ getWindow, homeUrl, dialog, timeoutMs = STORE
 
   const tell = (window, message, detail = '') => dialog.showMessageBox(window, { type: 'warning', title: 'MindFlow', message, detail, noLink: true })
 
+  async function ask(window, name) {
+    const { response } = await dialog.showMessageBox(window, {
+      type: 'question', title: 'MindFlow', message: `要打開「${name}」嗎？`,
+      detail: '已經打好的會先存好。開著的小視窗、還沒按確定的字不會留下來。',
+      buttons: ['打開', '先不要'], defaultId: 0, cancelId: 1, noLink: true
+    })
+    return response === 0
+  }
+
   async function open(path) {
     const window = getWindow()
     if (!window || window.isDestroyed()) return
     const file = await readMindflowFile(path)
     if (file.error) return void await tell(window, file.error)
+    const busy = window.webContents.isCrashed?.() ? false : await window.webContents.executeJavaScript(BUSY_SCRIPT, true).catch(() => true)
+    if (busy && !await ask(window, file.name)) return
     // 目前開著的圖先存好（含打到一半的字）；存不好就留在原地
-    const reason = await reasonToStay(window, timeoutMs)
-    if (reason) return void await tell(window, `「${file.name}」先沒有打開`, reason)
+    if (!await pageStored(window, timeoutMs)) {
+      return void await tell(window, `「${file.name}」先沒有打開`, '目前這張圖還沒存好。等它顯示已保存，再雙擊一次。')
+    }
     if (window.webContents.getURL().split(/[?#]/u)[0] !== homeUrl) await window.loadURL(homeUrl)
     const next = waitForLoad(window.webContents)
     const input = JSON.stringify(JSON.stringify({ name: file.name, text: file.text }))

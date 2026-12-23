@@ -540,12 +540,7 @@ function createNoteDrawer(ctx) {
     return ctx.manager.execute(updateNodeFieldsCommand(ctx.doc, nodeId, { notes: value }, '編輯節點備註'))
   }
   const saveNow = () => { save(); ctx.notify(typed ? '演示中先不存，離開演示、關掉備註就會存' : '備註已儲存') }
-  const settle = () => {
-    if (!typed || drawer.hidden) return true
-    save()
-    // 節點不在了、框裡也清空了，就沒有東西會不見
-    return !typed || !(textarea.value.trim() || findNode(ctx.doc.root, nodeId))
-  }
+  const settle = () => { if (typed && !drawer.hidden) save() }
   const close = () => { settle(); drawer.hidden = true }
   ctx.settlers?.add(settle)
   drawer.querySelector('[data-note-close]').addEventListener('click', close)
