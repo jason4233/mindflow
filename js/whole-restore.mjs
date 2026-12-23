@@ -1,6 +1,6 @@
 /**
  * 空的手機從備份檔整份放回來：文件編號、回收筒、收藏、自己取名的版本、單獨設過的排法、主題都照原樣，不當副本加入。
- * 自動留的歷史版本不帶：帶了就占掉大半空間，他接著打的字會比較早存不進去（以副本加入的時候本來也不帶）。
+ * 自動留的歷史版本不帶：帶了就占掉大半空間，他接著打的字會比較早存不進去。跟以副本加入時一樣，每一份當場留一個版本。
  * 換手機、或移除 App 再裝新的時候用。這台有任何一份文件（回收筒裡的也算）就不走這裡。
  *
  * 一口氣放進 localStorage，放不下就一個都不動。localStorage 要過幾秒到一兩分鐘才真的到磁碟，所以剛裝好的手機放好馬上存一份自動備份：
@@ -10,6 +10,7 @@
 import { DOCUMENT_INDEX_KEY, DOCUMENT_KEY_PREFIX } from './backup-rules.mjs'
 import { backupDocuments, formatBackupStamp, readStorageEntries } from './mobile-backup.mjs'
 import { roomLeft } from './storage-room.mjs'
+import { createDocumentSnapshot } from './store.js'
 import { STORE_EPOCH_KEY, assertSupportedDocument, newStoreEpoch } from './sync-plan.mjs'
 
 /** 放回來的時候換的本機識別碼；跟現在的一樣＝之後還沒同步成功過（同步每成功一次就會換）。 */
@@ -60,6 +61,28 @@ function isEmpty(storage, docs) {
 const grows = (storage, key, value) => value.length - (storage.getItem(key)?.length ?? -key.length)
 
 /**
+ * 每一份當場留一個版本，跟以副本加入時一樣：少了這步，之後留版本的時間會錯開，快滿的時候可能比較早存不進別張圖的新字。
+ * 全部放得下（還要留 spare 個字）才留，不然一個都不留。回傳寫了哪些 key。
+ */
+function keepVersions(storage, docs, spare) {
+  const kept = []
+  try {
+    for (const raw of Object.values(docs)) {
+      const document = JSON.parse(raw)
+      const key = `mindflow.history.${document.id}`
+      if (storage.getItem(key) !== null) continue
+      createDocumentSnapshot(document)
+      kept.push(key)
+    }
+    if (roomLeft(storage) >= spare) return kept
+  } catch (error) {
+    console.error('MindFlow：空間不夠，放回來的圖先不留版本', error)
+  }
+  for (const key of kept) storage.removeItem(key)
+  return []
+}
+
+/**
  * 放進 localStorage；文件放不下就什麼都不動，回傳 null。放得下就回傳哪些設定沒放。中間不能 await。
  * 目錄最後才寫：萬一只有一半進了磁碟，清單上還是空的，同一個檔可以再選一次。
  */
@@ -67,23 +90,27 @@ function place(storage, { docs, settings, index }) {
   const epoch = newStoreEpoch()
   const documents = [[STORE_EPOCH_KEY, epoch], ...Object.entries(docs)]
   const list = [[DOCUMENT_INDEX_KEY, JSON.stringify({ version: 2, ...index })], [MARK, epoch]]
-  let room = roomLeft(storage) - [...documents, ...list].reduce((sum, [key, value]) => sum + grows(storage, key, value), 0)
-  if (room < 0) return null
-  const left = []
-  // 小的先放：大的不能擠掉主題和排法。
-  const fits = Object.entries(settings).sort(([, one], [, other]) => one.length - other.length).filter(([key, value]) => {
-    const more = grows(storage, key, value)
-    if (room - more < roomAfter(key)) { left.push(key); return false }
-    room -= more
-    return true
-  })
+  const size = entries => entries.reduce((sum, [key, value]) => sum + grows(storage, key, value), 0)
+  if (roomLeft(storage) < size([...documents, ...list])) return null
   const undo = []
+  const put = ([key, value]) => {
+    const previous = storage.getItem(key)
+    storage.setItem(key, value)
+    undo.unshift(() => (previous === null ? storage.removeItem(key) : storage.setItem(key, previous)))
+  }
   try {
-    for (const [key, value] of [...documents, ...fits, ...list]) {
-      const previous = storage.getItem(key)
-      storage.setItem(key, value)
-      undo.unshift(() => (previous === null ? storage.removeItem(key) : storage.setItem(key, previous)))
+    documents.forEach(put)
+    for (const key of keepVersions(storage, docs, size(list))) undo.unshift(() => storage.removeItem(key))
+    let room = roomLeft(storage) - size(list)
+    const left = []
+    // 小的先放：大的不能擠掉主題和排法。
+    for (const [key, value] of Object.entries(settings).sort(([, one], [, other]) => one.length - other.length)) {
+      const more = grows(storage, key, value)
+      if (room - more < roomAfter(key)) { left.push(key); continue }
+      room -= more
+      put([key, value])
     }
+    list.forEach(put)
     return left
   } catch (error) {
     // 照相反的順序一個一個退，每一步都回到剛剛放得下的樣子。

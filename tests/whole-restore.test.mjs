@@ -86,8 +86,14 @@ function assertSame(page, entries) {
   assert.deepEqual(rows(now?.docs), rows(was.docs), '清單上是同樣那幾份、同樣順序')
   assert.deepEqual(rows(now.trash), rows(was.trash), '回收筒是同樣那幾份')
   assert.deepEqual([...now.favorites].sort(), [...was.favorites].sort(), '收藏')
-  // 自動留的歷史版本不帶（會占掉他接著打字的空間）
-  for (const [key, value] of Object.entries(entries)) if (key !== INDEX) assert.equal(stored(page, key), key.startsWith('mindflow.history.') ? null : value, `${key} 一個字都不差`)
+  for (const [key, value] of Object.entries(entries)) if (key !== INDEX && !key.startsWith('mindflow.history.')) assert.equal(stored(page, key), value, `${key} 一個字都不差`)
+  assertVersions(page, entries)
+}
+/** 自動留的歷史版本不帶；每一份當場留一個，內容跟放回來的那一份一樣（沒列在 keys 的一份都沒有）。 */
+function assertVersions(page, entries, keys = Object.keys(entries).filter(key => key.startsWith('mindflow.doc.'))) {
+  const { memory } = page.device.storage
+  assert.deepEqual([...memory.keys()].filter(key => key.startsWith('mindflow.history.')).sort(), keys.map(key => key.replace('.doc.', '.history.')).sort())
+  for (const key of keys) assert.deepEqual(parse(stored(page, key.replace('.doc.', '.history.'))).map(({ document }) => document.root), [parse(entries[key]).root], key)
 }
 /** 畫面還在開的時候，他就先開了一份新的。 */
 function startOwn(page) {
@@ -600,7 +606,7 @@ test('舊手機的自動歷史版本不帶過來：之後一直改大張的，�
   let page = await home(phone)
   phone.storageQuota = FULL
   assert.match(await restoreFile(page, JSON.stringify(backup)), WHOLE)
-  assert.deepEqual([...phone.storage.memory.keys()].filter(key => key.startsWith('mindflow.history.')), [])
+  assertVersions(page, backup.entries)
   for (let count = 0; count < 13; count += 1) {
     await page.write('b', 'b-1', '長'.repeat(200_000 + count))
     await phone.advance(361_000)
@@ -609,6 +615,49 @@ test('舊手機的自動歷史版本不帶過來：之後一直改大張的，�
   await phone.quit()
   page = await home(phone)
   assert.equal(await page.text('c', 'c-1'), '新'.repeat(3000))
+})
+
+test('放回來之後一直改到快滿：占的空間跟正式版以副本加入一樣多，不會比較早存不進別張圖的新字', { skip: missing }, async t => {
+  const left = {}
+  for (const build of [RELEASED, 'dev']) {
+    const world = await createWorld(t)
+    const old = await world.device('舊手機').boot({ page: 'home', build: RELEASED })
+    await old.create('大的', ['大'.repeat(190_000)], { id: 'b' })
+    await old.create('小的', ['原來的字'], { id: 'c' })
+    const { text } = await exported(old)
+    const phone = world.device('新手機')
+    let page = await phone.boot({ page: 'home', build })
+    phone.storageQuota = FULL
+    await restoreFile(page, text)
+    const of = async title => (await page.docs()).find(doc => doc.title.startsWith(title)).id
+    const write = async (title, words) => { const id = await of(title); await page.write(id, (await page.read(id)).root.children[0].id, words) }
+    await phone.advance(61_000)
+    for (let count = 0; count < 25; count += 1) {
+      await write('大的', '大'.repeat(200_581 + count))
+      await phone.advance(361_000)
+    }
+    left[build] = FULL - phone.storageUsed()
+    await write('小的', '新'.repeat(3000))
+    await phone.quit()
+    page = await phone.boot({ page: 'home', build })
+    assert.equal((await page.read(await of('小的'))).root.children[0].text, '新'.repeat(3000), build)
+  }
+  assert.ok(left.dev >= left[RELEASED] - 500, `正式版剩 ${left[RELEASED]}、這版剩 ${left.dev}`)
+})
+
+test('圖多到留不下每一份的版本：圖和設定照放，版本一個都不留', { skip: missing }, async t => {
+  const world = await createWorld(t)
+  const { text, entries } = await oldPhone(world)
+  const phone = world.device('新手機')
+  let page = await home(phone)
+  const documents = Object.keys(entries).filter(key => key.startsWith('mindflow.doc.') || key === INDEX).reduce((sum, key) => sum + key.length + entries[key].length, 0)
+  fillTo(phone, page, documents + 1000)
+  assert.match(await restoreFile(page, text), WHOLE)
+  assertVersions(page, entries, [])
+  await phone.quit()
+  page = await home(phone)
+  for (const key of Object.keys(entries)) if (key.startsWith('mindflow.doc.')) assert.equal(stored(page, key), entries[key], key)
+  assertVersions(page, entries, [])
 })
 
 test('放回來之後的自動備份存不進去：一樣說先不要關；馬上被關掉就還是空的，同一個檔再選一次', { skip: missing }, async t => {
